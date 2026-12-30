@@ -1,0 +1,12 @@
+[package]
+name = "fabr_math"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+glam = { version = "0.34", features = ["bytemuck"] }
+
+[lints]
+workspace = true
