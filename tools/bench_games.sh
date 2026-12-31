@@ -9,6 +9,14 @@ FRAMES="${2:-600}"
 GODOT_BIN="${GODOT:-godot}"
 OUT="${BENCH_OUT:-/tmp/fabr-bench}"
 ROOT="$(pwd)"
+# Headless Xvfb by default; BENCH_NO_XVFB=1 runs on the real display (vsync off / mailbox).
+if [ "${BENCH_NO_XVFB:-0}" = "1" ]; then
+  XVFB=()
+  UNSET=()
+else
+  XVFB=(xvfb-run -a -s '-screen 0 1440x900x24')
+  UNSET=(-u WAYLAND_DISPLAY -u DISPLAY)
+fi
 
 cargo build -q -p fabr_build
 mkdir -p "$OUT"
@@ -18,9 +26,9 @@ SCENE="$OUT/scenes/bench-$GRID.ember"
 echo "== Fabr (Vulkan player, release) =="
 PKG="$OUT/fabr-$GRID"
 ./target/debug/fabr_build "$SCENE" "$PKG" | tail -2
-( cd "$PKG" && env -u WAYLAND_DISPLAY -u DISPLAY \
+( cd "$PKG" && env "${UNSET[@]}" \
     FABR_PLAYER_BENCH=1 FABR_PLAYER_BENCH_NOSYNC=1 FABR_PLAYER_BENCH_FRAMES="$FRAMES" \
-    xvfb-run -a -s '-screen 0 1440x900x24' ./fabr_player 2>&1 | grep -E 'renderer:|BENCH' )
+    "${XVFB[@]}" ./fabr_player 2>&1 | grep -E 'renderer:|BENCH' )
 
 if command -v "$GODOT_BIN" >/dev/null 2>&1; then
   echo "== Godot (Forward+ / Vulkan) =="
@@ -33,13 +41,13 @@ if command -v "$GODOT_BIN" >/dev/null 2>&1; then
   "$GODOT_BIN" --headless --path "$GPROJ" --export-release "Linux" "$GOUT" >/dev/null 2>&1 || true
   if [ -x "$GOUT" ]; then
     echo "godot build: exported player $(stat -c%s "$GOUT") bytes"
-    ( cd "$(dirname "$GOUT")" && env -u WAYLAND_DISPLAY -u DISPLAY BENCH_GRID="$GRID" \
-        xvfb-run -a -s '-screen 0 1440x900x24' ./FabrBench.x86_64 --rendering-driver vulkan \
+    ( cd "$(dirname "$GOUT")" && env "${UNSET[@]}" BENCH_GRID="$GRID" \
+        "${XVFB[@]}" ./FabrBench.x86_64 --rendering-driver vulkan \
         > "$LOG" 2>&1 ) &
   else
     echo "godot build: no export templates, running editor binary"
-    ( cd "$GPROJ" && env -u WAYLAND_DISPLAY -u DISPLAY BENCH_GRID="$GRID" \
-        xvfb-run -a -s '-screen 0 1440x900x24' "$GODOT_BIN" --path . --rendering-driver vulkan \
+    ( cd "$GPROJ" && env "${UNSET[@]}" BENCH_GRID="$GRID" \
+        "${XVFB[@]}" "$GODOT_BIN" --path . --rendering-driver vulkan \
         > "$LOG" 2>&1 ) &
   fi
   XPID=$!
