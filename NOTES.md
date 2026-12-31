@@ -309,3 +309,30 @@ Real Wayland display, vsync off, MAILBOX, 200 frames (1M) / 300 frames (10k), in
   116 tests pass, clippy/fmt clean.
 - Docs: gameobjects.md Transform table/divergences, physics.md gravity section, API coverage
   rows marked done (Transform rows now only lack RotateAround/LookAt).
+
+## "do allat" session summary (after 84c7d68)
+
+Done, each with tests + docs + clippy clean:
+- C# NullReferenceException crash fixed (managed worker thread for hooks) — commit `08a66d1`.
+- OnTriggerStay + OnCollisionEnter/Stay/Exit callbacks, plugin ABI v5 — `465a7bc`.
+- Coroutines (Lua + C#) — `e53bd2c`.
+- Mouse input + smoothed GetAxis / GetAxisRaw + mouse axes — `7c2b8ab`.
+- RaycastHit info, RaycastAll, OverlapSphere, runtime physics layers — `66e0c63`.
+- Scripts on instantiated prefabs / SetScript / RemoveComponent("Script") — `961226c`.
+- SceneManager.LoadScene (replace + additive) and DontDestroyOnLoad — `037febf`.
+- Transform lossyScale/TransformDirection/InverseTransformDirection/IsChildOf/DetachChildren,
+  writable Physics.gravity — `84c7d68`.
+Suite: **116 tests pass**, `cargo clippy --workspace --all-targets -- -D warnings` clean, fmt clean.
+
+Deferred (explicitly not started; larger projects):
+- In-game UI (Canvas/Text/Button/Image): needs text/font atlas + screen-space UI pass.
+- Custom shaders and point-light shading (shader pipeline work on Vulkan + GL).
+- `Physics.SphereCast`/`CapsuleCast`, dynamic-vs-dynamic collision resolution, contact points.
+- Layer persistence in scene documents/editor; tags; `PlayerPrefs`; `Invoke`; `RotateAround`/`LookAt`.
+- Windows/macOS export verification (no toolchain here).
+
+Benchmark caution: from ~16:06 the machine has run LabyMod/Minecraft (`java` ~200% CPU, GPU
+97–100%, clocks 1683–1987 MHz). Benchmarks in that window (10k 1.6 ms, 1M ~21.8 ms) are
+contended, not code regressions (GPU pass totals inflated ~10%, present/frame contention 2x).
+The last clean measurements (step 6/7/follow-up 3, before 16:06) were 10k 0.75–0.80 ms and
+1M 14.58–14.68 ms. Re-run the 10k/1M benchmarks when the GPU is idle to confirm.
