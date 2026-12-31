@@ -11,12 +11,12 @@ use egui::{
 use fabr_asset::{Material, MeshData, ShaderKind};
 use fabr_math::Vec3;
 use fabr_render::{
-    DrawItem, FrameCapture, FrameRequest, MATERIAL_DEFAULT, MESH_CUBE, MESH_PLANE, MESH_SPHERE,
-    Renderer, VIEWPORT_TEXTURE_ID,
+    DrawItem, FrameCapture, FrameRequest, MATERIAL_DEFAULT, MESH_CUBE, MESH_PLANE, MESH_QUAD,
+    MESH_SPHERE, Renderer, VIEWPORT_TEXTURE_ID,
 };
 use fabr_scene::{
     Component, ComponentKind, Light, LightKind, MeshKind, MeshRenderer, MeshSource, ObjectId,
-    Scene, Transform, UndoStack,
+    Scene, SpriteRenderer, Transform, UndoStack,
 };
 use fabr_script::ScriptEngine;
 use fabr_world::World;
@@ -459,6 +459,45 @@ impl App {
         (light_dir.to_array(), light_color.to_array())
     }
 
+    fn frame_sprites(&self) -> Vec<(u64, SpriteRenderer, fabr_math::Mat4)> {
+        let mut out = Vec::new();
+        let scale_of =
+            |s: &SpriteRenderer| fabr_math::Mat4::from_scale(Vec3::new(s.size.x, s.size.y, 1.0));
+        if let Some(play) = &self.play {
+            play.engine.runtime().with_state(|state| {
+                let world = &state.world;
+                for (handle, _) in world.objects() {
+                    if !active_in_world(world, handle) {
+                        continue;
+                    }
+                    let Some(sprite) = world.get::<SpriteRenderer>(handle) else {
+                        continue;
+                    };
+                    out.push((
+                        3_000_000 + u64::from(handle.index()),
+                        sprite.clone(),
+                        world.world_matrix(handle) * scale_of(sprite),
+                    ));
+                }
+            });
+        } else {
+            for obj in &self.scene.objects {
+                if !self.scene.active_in_hierarchy(obj.id) {
+                    continue;
+                }
+                let Some(sprite) = obj.get::<SpriteRenderer>() else {
+                    continue;
+                };
+                out.push((
+                    3_000_000 + obj.id.0,
+                    sprite.clone(),
+                    self.scene.world_matrix(obj.id) * scale_of(sprite),
+                ));
+            }
+        }
+        out
+    }
+
     fn sync_render_assets(&mut self, renderer: &mut Renderer) {
         let objects = self.frame_objects();
         let mut models = Vec::new();
@@ -494,6 +533,37 @@ impl App {
                 }
             }
         }
+        for (key, sprite, _) in self.frame_sprites() {
+            let texture_path = if sprite.texture.trim().is_empty() {
+                None
+            } else {
+                Some(sprite.texture.clone())
+            };
+            if let Some(path) = &texture_path
+                && !self.assets.texture_keys.contains_key(path)
+            {
+                self.load_texture_asset(renderer, path);
+            }
+            let texture_key = texture_path
+                .as_ref()
+                .and_then(|p| self.assets.texture_keys.get(p).copied().flatten());
+            let material = Material {
+                shader: ShaderKind::Sprite,
+                base_color: sprite.color,
+                metallic: 0.0,
+                roughness: 1.0,
+                texture: texture_path.clone(),
+            };
+            let state = (material.clone(), texture_path);
+            if self.assets.materials.get(&key) != Some(&state) {
+                match renderer.sync_material(key, &material, texture_key) {
+                    Ok(()) => {
+                        self.assets.materials.insert(key, state);
+                    }
+                    Err(err) => self.status = err,
+                }
+            }
+        }
     }
 
     fn collect_draws(&self) -> (Vec<DrawItem>, [f32; 3], [f32; 3]) {
@@ -515,6 +585,18 @@ impl App {
             };
             draws.push(DrawItem {
                 mesh,
+                material,
+                model,
+            });
+        }
+        for (key, _, model) in self.frame_sprites() {
+            let material = if self.assets.materials.contains_key(&key) {
+                key
+            } else {
+                MATERIAL_DEFAULT
+            };
+            draws.push(DrawItem {
+                mesh: MESH_QUAD,
                 material,
                 model,
             });
@@ -1047,6 +1129,40 @@ fn header_ui(
                 .clicked()
             {
                 deferred.push(Deferred::DeleteComponent(id, ComponentKind::AudioSource));
+            }
+        }
+        Component::SpriteRenderer(s) => {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Texture").color(MUTED));
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut s.texture)
+                        .hint_text("assets/textures/checker.png")
+                        .desired_width(f32::INFINITY),
+                );
+                let _ = response;
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Color").color(MUTED));
+                ui.color_edit_button_rgba_unmultiplied(&mut s.color);
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Size").color(MUTED));
+                ui.add(
+                    egui::DragValue::new(&mut s.size.x)
+                        .speed(0.02)
+                        .range(0.01..=100.0),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut s.size.y)
+                        .speed(0.02)
+                        .range(0.01..=100.0),
+                );
+            });
+            if ui
+                .button(RichText::new("Remove").color(MUTED).small())
+                .clicked()
+            {
+                deferred.push(Deferred::DeleteComponent(id, ComponentKind::SpriteRenderer));
             }
         }
         Component::AudioListener(_) => {

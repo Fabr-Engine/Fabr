@@ -18,6 +18,7 @@ const SHADOW_FORMAT: vk::Format = vk::Format::D32_SFLOAT;
 pub const MESH_CUBE: u64 = 1;
 pub const MESH_SPHERE: u64 = 2;
 pub const MESH_PLANE: u64 = 3;
+pub const MESH_QUAD: u64 = 4;
 pub const TEXTURE_WHITE: u64 = 1;
 pub const MATERIAL_DEFAULT: u64 = 1;
 
@@ -33,6 +34,39 @@ pub struct CameraView {
 }
 
 impl CameraView {
+    /// Builds the view from a scene `Camera` component (perspective or orthographic 2D).
+    pub fn from_camera(
+        transform: &fabr_scene::Transform,
+        aspect: f32,
+        camera: &fabr_scene::Camera,
+    ) -> Self {
+        let world = transform.local_matrix();
+        let proj = if camera.orthographic {
+            let half_h = camera.orthographic_size.max(0.01);
+            let half_w = half_h * aspect;
+            vulkan::orthographic(
+                -half_w,
+                half_w,
+                -half_h,
+                half_h,
+                camera.near_clip,
+                camera.far_clip,
+            )
+        } else {
+            vulkan::perspective(
+                camera.field_of_view.to_radians(),
+                aspect,
+                camera.near_clip,
+                camera.far_clip,
+            )
+        };
+        Self {
+            view: world.inverse(),
+            proj,
+            eye: transform.position,
+        }
+    }
+
     pub fn from_transform(
         transform: &fabr_scene::Transform,
         aspect: f32,
@@ -131,6 +165,7 @@ pub struct ScenePass {
     post_pipeline_layout: vk::PipelineLayout,
     pbr_pipeline: vk::Pipeline,
     unlit_pipeline: vk::Pipeline,
+    sprite_pipeline: vk::Pipeline,
     shadow_pipeline: vk::Pipeline,
     post_pipeline: vk::Pipeline,
     sampler: vk::Sampler,
@@ -211,6 +246,13 @@ impl ScenePass {
             pipeline_layout,
             include_bytes!(concat!(env!("OUT_DIR"), "/mesh.vert.spv")),
             include_bytes!(concat!(env!("OUT_DIR"), "/unlit.frag.spv")),
+        )?;
+        let sprite_pipeline = create_sprite_pipeline(
+            &vk.device,
+            scene_render_pass,
+            pipeline_layout,
+            include_bytes!(concat!(env!("OUT_DIR"), "/mesh.vert.spv")),
+            include_bytes!(concat!(env!("OUT_DIR"), "/sprite.frag.spv")),
         )?;
         let shadow_pipeline = create_depth_pipeline(
             &vk.device,
@@ -321,6 +363,7 @@ impl ScenePass {
             post_pipeline_layout,
             pbr_pipeline,
             unlit_pipeline,
+            sprite_pipeline,
             shadow_pipeline,
             post_pipeline,
             sampler,
@@ -349,6 +392,7 @@ impl ScenePass {
         this.sync_mesh(vk, MESH_CUBE, &fabr_asset::cube())?;
         this.sync_mesh(vk, MESH_SPHERE, &fabr_asset::sphere(32, 20))?;
         this.sync_mesh(vk, MESH_PLANE, &fabr_asset::plane(1.0))?;
+        this.sync_mesh(vk, MESH_QUAD, &fabr_asset::quad())?;
         this.sync_material(vk, MATERIAL_DEFAULT, &Material::default(), None)?;
         Ok(this)
     }
@@ -1067,6 +1111,7 @@ impl ScenePass {
                     let pipeline = match batch.shader {
                         ShaderKind::Pbr => self.pbr_pipeline,
                         ShaderKind::Unlit => self.unlit_pipeline,
+                        ShaderKind::Sprite => self.sprite_pipeline,
                     };
                     unsafe {
                         vk.device
@@ -1562,6 +1607,134 @@ fn create_depth_pipeline(
     let pipeline =
         unsafe { device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None) }
             .map_err(|(_, e)| format!("shadow pipeline: {e}"))?[0];
+    unsafe {
+        device.destroy_shader_module(vert, None);
+        device.destroy_shader_module(frag, None);
+    }
+    Ok(pipeline)
+}
+
+/// Alpha-blended, depth-test/no-write pipeline for 2D sprites.
+fn create_sprite_pipeline(
+    device: &ash::Device,
+    render_pass: vk::RenderPass,
+    layout: vk::PipelineLayout,
+    vert_spv: &[u8],
+    frag_spv: &[u8],
+) -> Result<vk::Pipeline, String> {
+    let vert = shader_module(device, vert_spv)?;
+    let frag = shader_module(device, frag_spv)?;
+    let stages = [
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::VERTEX)
+            .module(vert)
+            .name(c"main"),
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::FRAGMENT)
+            .module(frag)
+            .name(c"main"),
+    ];
+    let binding = vk::VertexInputBindingDescription::default()
+        .binding(0)
+        .stride(std::mem::size_of::<fabr_asset::MeshVertex>() as u32)
+        .input_rate(vk::VertexInputRate::VERTEX);
+    let attrs = [
+        vk::VertexInputAttributeDescription::default()
+            .location(0)
+            .binding(0)
+            .format(vk::Format::R32G32B32_SFLOAT)
+            .offset(0),
+        vk::VertexInputAttributeDescription::default()
+            .location(1)
+            .binding(0)
+            .format(vk::Format::R32G32B32_SFLOAT)
+            .offset(12),
+        vk::VertexInputAttributeDescription::default()
+            .location(2)
+            .binding(0)
+            .format(vk::Format::R32G32_SFLOAT)
+            .offset(24),
+    ];
+    let instance_binding = vk::VertexInputBindingDescription::default()
+        .binding(1)
+        .stride(std::mem::size_of::<Mat4>() as u32)
+        .input_rate(vk::VertexInputRate::INSTANCE);
+    let attrs = [
+        attrs[0],
+        attrs[1],
+        attrs[2],
+        vk::VertexInputAttributeDescription::default()
+            .location(3)
+            .binding(1)
+            .format(vk::Format::R32G32B32A32_SFLOAT)
+            .offset(0),
+        vk::VertexInputAttributeDescription::default()
+            .location(4)
+            .binding(1)
+            .format(vk::Format::R32G32B32A32_SFLOAT)
+            .offset(16),
+        vk::VertexInputAttributeDescription::default()
+            .location(5)
+            .binding(1)
+            .format(vk::Format::R32G32B32A32_SFLOAT)
+            .offset(32),
+        vk::VertexInputAttributeDescription::default()
+            .location(6)
+            .binding(1)
+            .format(vk::Format::R32G32B32A32_SFLOAT)
+            .offset(48),
+    ];
+    let bindings = [binding, instance_binding];
+    let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
+        .vertex_binding_descriptions(&bindings)
+        .vertex_attribute_descriptions(&attrs);
+    let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
+        .topology(vk::PrimitiveTopology::TRIANGLE_LIST);
+    let viewport_state = vk::PipelineViewportStateCreateInfo::default()
+        .viewport_count(1)
+        .scissor_count(1);
+    let rasterizer = vk::PipelineRasterizationStateCreateInfo::default()
+        .polygon_mode(vk::PolygonMode::FILL)
+        .cull_mode(vk::CullModeFlags::NONE)
+        .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
+        .line_width(1.0);
+    let multisample = vk::PipelineMultisampleStateCreateInfo::default()
+        .rasterization_samples(vk::SampleCountFlags::TYPE_1);
+    let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
+        .depth_test_enable(true)
+        .depth_write_enable(false)
+        .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL);
+    let color_blend = vk::PipelineColorBlendAttachmentState::default()
+        .color_write_mask(vk::ColorComponentFlags::RGBA)
+        .blend_enable(true)
+        .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+        .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+        .color_blend_op(vk::BlendOp::ADD)
+        .src_alpha_blend_factor(vk::BlendFactor::ONE)
+        .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+        .alpha_blend_op(vk::BlendOp::ADD);
+    let color_blends = [color_blend];
+    let color_blend_state =
+        vk::PipelineColorBlendStateCreateInfo::default().attachments(&color_blends);
+    let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+    let dynamic_state =
+        vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
+    let info = vk::GraphicsPipelineCreateInfo::default()
+        .stages(&stages)
+        .vertex_input_state(&vertex_input)
+        .input_assembly_state(&input_assembly)
+        .viewport_state(&viewport_state)
+        .rasterization_state(&rasterizer)
+        .multisample_state(&multisample)
+        .depth_stencil_state(&depth_stencil)
+        .color_blend_state(&color_blend_state)
+        .dynamic_state(&dynamic_state)
+        .layout(layout)
+        .render_pass(render_pass)
+        .subpass(0);
+    let pipeline =
+        unsafe { device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None) }
+            .map_err(|(_, e)| format!("sprite pipeline: {e}"))?[0];
     unsafe {
         device.destroy_shader_module(vert, None);
         device.destroy_shader_module(frag, None);

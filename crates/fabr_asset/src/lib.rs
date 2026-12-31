@@ -10,7 +10,7 @@ pub use gltf_loader::load_model;
 pub use image::{ImageData, load_png};
 pub use material::{Material, ShaderKind};
 pub use mesh::{MeshData, MeshVertex};
-pub use primitives::{cube, plane, sphere};
+pub use primitives::{cube, plane, quad, sphere};
 
 #[cfg(test)]
 mod tests {
@@ -33,6 +33,16 @@ mod tests {
         assert!(!sphere.indices.is_empty());
         let (min, max) = sphere.bounds().unwrap();
         assert!((max - min - fabr_math::Vec3::splat(1.0)).length() < 1e-4);
+
+        let quad = quad();
+        assert_eq!(quad.vertices.len(), 4);
+        assert_eq!(quad.indices.len(), 6);
+        assert!(
+            quad.vertices
+                .iter()
+                .all(|v| v.normal == [0.0, 0.0, 1.0] && v.pos[2] == 0.0)
+        );
+        assert_eq!(quad.vertices[0].uv, [0.0, 1.0]);
 
         let plane = plane(2.0);
         assert_eq!(plane.vertices.len(), 4);

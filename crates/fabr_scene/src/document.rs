@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::components::{
     AudioListener, AudioSource, BoxCollider, Camera, Light, MeshRenderer, Rigidbody,
-    ScriptComponent, SphereCollider, Transform,
+    ScriptComponent, SphereCollider, SpriteRenderer, Transform,
 };
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -26,10 +26,11 @@ pub enum ComponentKind {
     SphereCollider,
     AudioSource,
     AudioListener,
+    SpriteRenderer,
 }
 
 impl ComponentKind {
-    pub const ADDABLE: [ComponentKind; 9] = [
+    pub const ADDABLE: [ComponentKind; 10] = [
         ComponentKind::MeshRenderer,
         ComponentKind::Camera,
         ComponentKind::Light,
@@ -39,6 +40,7 @@ impl ComponentKind {
         ComponentKind::SphereCollider,
         ComponentKind::AudioSource,
         ComponentKind::AudioListener,
+        ComponentKind::SpriteRenderer,
     ];
 
     pub fn label(self) -> &'static str {
@@ -53,6 +55,7 @@ impl ComponentKind {
             ComponentKind::SphereCollider => "Sphere Collider",
             ComponentKind::AudioSource => "Audio Source",
             ComponentKind::AudioListener => "Audio Listener",
+            ComponentKind::SpriteRenderer => "Sprite Renderer",
         }
     }
 }
@@ -69,6 +72,7 @@ pub enum Component {
     SphereCollider(SphereCollider),
     AudioSource(AudioSource),
     AudioListener(AudioListener),
+    SpriteRenderer(SpriteRenderer),
 }
 
 impl Component {
@@ -84,6 +88,7 @@ impl Component {
             Component::SphereCollider(_) => ComponentKind::SphereCollider,
             Component::AudioSource(_) => ComponentKind::AudioSource,
             Component::AudioListener(_) => ComponentKind::AudioListener,
+            Component::SpriteRenderer(_) => ComponentKind::SpriteRenderer,
         }
     }
 
@@ -101,6 +106,7 @@ impl Component {
             ComponentKind::SphereCollider => Component::SphereCollider(SphereCollider::default()),
             ComponentKind::AudioSource => Component::AudioSource(AudioSource::default()),
             ComponentKind::AudioListener => Component::AudioListener(AudioListener),
+            ComponentKind::SpriteRenderer => Component::SpriteRenderer(SpriteRenderer::default()),
         }
     }
 }
@@ -296,6 +302,21 @@ impl FromComponent for AudioListener {
     fn from_component_mut(component: &mut Component) -> Option<&mut Self> {
         match component {
             Component::AudioListener(a) => Some(a),
+            _ => None,
+        }
+    }
+}
+
+impl FromComponent for SpriteRenderer {
+    fn from_component(component: &Component) -> Option<&Self> {
+        match component {
+            Component::SpriteRenderer(s) => Some(s),
+            _ => None,
+        }
+    }
+    fn from_component_mut(component: &mut Component) -> Option<&mut Self> {
+        match component {
+            Component::SpriteRenderer(s) => Some(s),
             _ => None,
         }
     }

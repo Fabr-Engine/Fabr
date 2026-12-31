@@ -40,6 +40,7 @@ fn main() {
             field_of_view: 60.0,
             near_clip: 0.3,
             far_clip: 400.0,
+            ..Camera::default()
         }));
         let t = obj.transform_mut();
         t.position = eye;

@@ -7,7 +7,8 @@ pub mod undo;
 
 pub use components::{
     AudioListener, AudioSource, BoxCollider, Camera, Light, LightKind, Material, MeshKind,
-    MeshRenderer, MeshSource, Rigidbody, ScriptComponent, ShaderKind, SphereCollider, Transform,
+    MeshRenderer, MeshSource, Rigidbody, ScriptComponent, ShaderKind, SphereCollider,
+    SpriteRenderer, Transform,
 };
 pub use document::{Component, ComponentKind, FromComponent, GameObject, ObjectId, Scene};
 pub use prefab::Prefab;

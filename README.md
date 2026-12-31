@@ -24,6 +24,10 @@ basic post-processing.
   scene target (`R16G16B16A16_SFLOAT`) and a fullscreen ACES tonemap + gamma post pass into
   the output target; editor and player viewport show the post-processed image
 - player: per-object material key cache (no per-frame Material hashing/cloning)
+- 2D: orthographic `Camera` (`orthographic`, `orthographic_size`), `SpriteRenderer`
+  (`texture`, `color`, `size`), `ShaderKind::Sprite` pipeline (alpha-blended, depth-tested,
+  no depth write) on Vulkan, `quad()` primitive, sprites rendered in player and editor;
+  OpenGL draws sprite quads with flat colour (no texture/blend yet)
 - prefabs / Instantiate: `fabr_scene::Prefab` (capture a subtree, RON `.prefab` files,
   `Scene::instantiate` / `instantiate_at`), `World::instantiate` (clones object + children
   + components), `Object.Instantiate` / `Object.Destroy` in Lua, C# and Rust scripting

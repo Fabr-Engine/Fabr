@@ -7,7 +7,7 @@ use fabr_core::{Handle, Slab};
 use fabr_math::Mat4;
 use fabr_scene::{
     AudioListener, AudioSource, BoxCollider, Camera, Component as SceneComponent, Light,
-    MeshRenderer, ObjectId, Rigidbody, Scene, SphereCollider, Transform,
+    MeshRenderer, ObjectId, Rigidbody, Scene, SphereCollider, SpriteRenderer, Transform,
 };
 
 /// Marker for component types stored in the world's `SoA` columns.
@@ -41,6 +41,9 @@ impl Component for AudioSource {
 }
 impl Component for AudioListener {
     const NAME: &'static str = "AudioListener";
+}
+impl Component for SpriteRenderer {
+    const NAME: &'static str = "SpriteRenderer";
 }
 
 #[derive(Clone, Debug)]
@@ -336,6 +339,9 @@ impl World {
                         SceneComponent::AudioListener(a) => {
                             world.add_component(handle, a.clone());
                         }
+                        SceneComponent::SpriteRenderer(s) => {
+                            world.add_component(handle, s.clone());
+                        }
                     }
                 }
                 map.insert(obj.id, handle);
@@ -378,6 +384,9 @@ impl World {
                             }
                             SceneComponent::AudioListener(a) => {
                                 world.add_component(handle, a.clone());
+                            }
+                            SceneComponent::SpriteRenderer(s) => {
+                                world.add_component(handle, s.clone());
                             }
                         }
                     }

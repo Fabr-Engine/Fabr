@@ -86,6 +86,36 @@ pub fn cube() -> MeshData {
     mesh
 }
 
+/// Unit quad on the XY plane facing +Z with UVs; used by 2D sprites.
+pub fn quad() -> MeshData {
+    let normal = [0.0, 0.0, 1.0];
+    MeshData {
+        vertices: vec![
+            MeshVertex {
+                pos: [-0.5, -0.5, 0.0],
+                normal,
+                uv: [0.0, 1.0],
+            },
+            MeshVertex {
+                pos: [-0.5, 0.5, 0.0],
+                normal,
+                uv: [0.0, 0.0],
+            },
+            MeshVertex {
+                pos: [0.5, 0.5, 0.0],
+                normal,
+                uv: [1.0, 0.0],
+            },
+            MeshVertex {
+                pos: [0.5, -0.5, 0.0],
+                normal,
+                uv: [1.0, 1.0],
+            },
+        ],
+        indices: vec![0, 1, 2, 0, 2, 3],
+    }
+}
+
 pub fn plane(size: f32) -> MeshData {
     let h = size * 0.5;
     let normal = [0.0, 1.0, 0.0];

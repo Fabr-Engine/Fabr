@@ -112,6 +112,16 @@ pub struct Camera {
     pub field_of_view: f32,
     pub near_clip: f32,
     pub far_clip: f32,
+    /// Unity: `Camera.orthographic` (2D cameras).
+    #[serde(default)]
+    pub orthographic: bool,
+    /// Unity: `Camera.orthographicSize` (half the vertical view size in world units).
+    #[serde(default = "default_ortho_size")]
+    pub orthographic_size: f32,
+}
+
+fn default_ortho_size() -> f32 {
+    5.0
 }
 
 impl Default for Camera {
@@ -120,6 +130,28 @@ impl Default for Camera {
             field_of_view: 60.0,
             near_clip: 0.3,
             far_clip: 1000.0,
+            orthographic: false,
+            orthographic_size: 5.0,
+        }
+    }
+}
+
+/// Unity: `SpriteRenderer` (2D quad on the XY plane facing +Z, textured and tinted).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SpriteRenderer {
+    /// PNG path relative to the project root; empty means a plain coloured quad.
+    pub texture: String,
+    pub color: [f32; 4],
+    /// World-space width and height.
+    pub size: fabr_math::Vec2,
+}
+
+impl Default for SpriteRenderer {
+    fn default() -> Self {
+        Self {
+            texture: String::new(),
+            color: [1.0, 1.0, 1.0, 1.0],
+            size: fabr_math::Vec2::ONE,
         }
     }
 }

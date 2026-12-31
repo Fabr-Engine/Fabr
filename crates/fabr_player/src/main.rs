@@ -7,13 +7,15 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use egui::{Color32, ViewportId, pos2};
-use fabr_asset::Material;
+use fabr_asset::{Material, ShaderKind};
 use fabr_math::{Mat4, Vec3};
 use fabr_render::{
-    CameraView, DrawItem, FrameRequest, MATERIAL_DEFAULT, MESH_CUBE, MESH_PLANE, MESH_SPHERE,
-    Renderer, VIEWPORT_TEXTURE_ID,
+    CameraView, DrawItem, FrameRequest, MATERIAL_DEFAULT, MESH_CUBE, MESH_PLANE, MESH_QUAD,
+    MESH_SPHERE, Renderer, VIEWPORT_TEXTURE_ID,
 };
-use fabr_scene::{Camera, Light, LightKind, MeshKind, MeshRenderer, MeshSource, Scene};
+use fabr_scene::{
+    Camera, Light, LightKind, MeshKind, MeshRenderer, MeshSource, Scene, SpriteRenderer,
+};
 use fabr_script::ScriptEngine;
 use fabr_world::World;
 use serde::Deserialize;
@@ -42,6 +44,7 @@ struct AssetCache {
     texture_keys: HashMap<String, Option<u64>>,
     materials: HashMap<(Material, Option<String>), u64>,
     object_materials: HashMap<u64, u64>,
+    sprite_materials: HashMap<u64, u64>,
 }
 
 struct Player {
@@ -242,6 +245,28 @@ impl Player {
         out
     }
 
+    fn frame_sprites(&self) -> Vec<(u64, SpriteRenderer, Mat4)> {
+        let mut out = Vec::new();
+        self.engine.runtime().with_state(|state| {
+            let world = &state.world;
+            for (handle, _) in world.objects() {
+                if !active_in_world(world, handle) {
+                    continue;
+                }
+                let Some(sprite) = world.get::<SpriteRenderer>(handle) else {
+                    continue;
+                };
+                let scale = Mat4::from_scale(Vec3::new(sprite.size.x, sprite.size.y, 1.0));
+                out.push((
+                    handle.bits(),
+                    sprite.clone(),
+                    world.world_matrix(handle) * scale,
+                ));
+            }
+        });
+        out
+    }
+
     fn light_params(&self) -> ([f32; 3], [f32; 3]) {
         let mut light_dir = Vec3::new(0.5, 1.0, 0.7).normalize();
         let mut light_color = Vec3::new(1.0, 0.97, 0.92);
@@ -280,13 +305,7 @@ impl Player {
                 let Some(transform) = world.get::<fabr_scene::Transform>(handle) else {
                     continue;
                 };
-                view = Some(CameraView::from_transform(
-                    transform,
-                    aspect,
-                    camera.field_of_view,
-                    camera.near_clip,
-                    camera.far_clip,
-                ));
+                view = Some(CameraView::from_camera(transform, aspect, camera));
                 break;
             }
         });
@@ -410,6 +429,47 @@ impl Player {
                 pending.push((key, material.clone(), texture_key));
             }
         }
+        // Sprites: material = Sprite shader with the sprite's texture and tint.
+        let sprites = self.frame_sprites();
+        for (handle, sprite, _) in &sprites {
+            if self.assets.sprite_materials.contains_key(handle) {
+                continue;
+            }
+            let texture_path = if sprite.texture.trim().is_empty() {
+                None
+            } else {
+                Some(sprite.texture.clone())
+            };
+            if let Some(path) = &texture_path
+                && !self.assets.texture_keys.contains_key(path)
+            {
+                self.load_texture_asset(renderer, path);
+            }
+            let material = Material {
+                shader: ShaderKind::Sprite,
+                base_color: sprite.color,
+                metallic: 0.0,
+                roughness: 1.0,
+                texture: texture_path.clone(),
+            };
+            let key = *self
+                .assets
+                .materials
+                .entry((material.clone(), texture_path))
+                .or_insert_with(|| {
+                    let key = self.assets.next_material_key;
+                    self.assets.next_material_key += 1;
+                    key
+                });
+            self.assets.sprite_materials.insert(*handle, key);
+            if pending.iter().all(|(k, _, _)| *k != key) {
+                let texture_key = material
+                    .texture
+                    .as_ref()
+                    .and_then(|p| self.assets.texture_keys.get(p).copied().flatten());
+                pending.push((key, material, texture_key));
+            }
+        }
         if !pending.is_empty() {
             let batch: Vec<(u64, &Material, Option<u64>)> = pending
                 .iter()
@@ -446,6 +506,19 @@ impl Player {
                 mesh,
                 material,
                 model: *model,
+            });
+        }
+        for (handle, _, model) in self.frame_sprites() {
+            let material = self
+                .assets
+                .sprite_materials
+                .get(&handle)
+                .copied()
+                .unwrap_or(MATERIAL_DEFAULT);
+            draws.push(DrawItem {
+                mesh: MESH_QUAD,
+                material,
+                model,
             });
         }
         let (light_dir, light_color) = self.light_params();
@@ -821,14 +894,28 @@ impl GlApp {
                     continue;
                 };
                 let model = world.world_matrix(handle);
-                camera = fabr_render_gl::GlCamera {
-                    view: model.inverse(),
-                    proj: opengl::perspective(
+                let proj = if cam.orthographic {
+                    let half_h = cam.orthographic_size.max(0.01);
+                    let half_w = half_h * aspect;
+                    opengl::orthographic(
+                        -half_w,
+                        half_w,
+                        -half_h,
+                        half_h,
+                        cam.near_clip,
+                        cam.far_clip,
+                    )
+                } else {
+                    opengl::perspective(
                         cam.field_of_view.to_radians(),
                         aspect,
                         cam.near_clip,
                         cam.far_clip,
-                    ),
+                    )
+                };
+                camera = fabr_render_gl::GlCamera {
+                    view: model.inverse(),
+                    proj,
                     eye: transform.position.to_array(),
                 };
                 break;
@@ -859,6 +946,26 @@ impl GlApp {
                     mesh,
                     material: renderer.material.clone(),
                     model: world.world_matrix(handle),
+                });
+            }
+            for (handle, _) in world.objects() {
+                if !active_in_world(world, handle) {
+                    continue;
+                }
+                let Some(sprite) = world.get::<SpriteRenderer>(handle) else {
+                    continue;
+                };
+                let scale = Mat4::from_scale(Vec3::new(sprite.size.x, sprite.size.y, 1.0));
+                draws.push(fabr_render_gl::GlDraw {
+                    mesh: fabr_render_gl::GlMesh::Quad,
+                    material: Material {
+                        shader: ShaderKind::Sprite,
+                        base_color: sprite.color,
+                        metallic: 0.0,
+                        roughness: 1.0,
+                        texture: None,
+                    },
+                    model: world.world_matrix(handle) * scale,
                 });
             }
         });

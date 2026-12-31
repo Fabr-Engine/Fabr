@@ -4,7 +4,9 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use fabr_scene::{AudioSource, Component, MeshRenderer, MeshSource, Scene, ScriptComponent};
+use fabr_scene::{
+    AudioSource, Component, MeshRenderer, MeshSource, Scene, ScriptComponent, SpriteRenderer,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -107,6 +109,11 @@ pub fn collect_references(scene: &Scene) -> Vec<String> {
                 }
                 Component::Script(ScriptComponent { script }) if !script.trim().is_empty() => {
                     push_unique(&mut refs, script);
+                }
+                Component::SpriteRenderer(SpriteRenderer { texture, .. })
+                    if !texture.trim().is_empty() =>
+                {
+                    push_unique(&mut refs, texture);
                 }
                 _ => {}
             }
@@ -347,6 +354,24 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn sprite_textures_are_cooked() {
+        let mut scene = Scene::new("sprites");
+        let sprite = scene.create_object("Sprite", None);
+        scene
+            .object_mut(sprite)
+            .unwrap()
+            .add_component(Component::SpriteRenderer(SpriteRenderer {
+                texture: "assets/textures/checker.png".into(),
+                ..SpriteRenderer::default()
+            }));
+        assert_eq!(
+            collect_references(&scene),
+            vec!["assets/textures/checker.png"]
+        );
+        assert!(required_runtimes(&scene).is_empty());
     }
 
     #[test]

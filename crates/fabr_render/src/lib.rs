@@ -18,7 +18,8 @@ use crate::ui::UiPass;
 pub const VIEWPORT_TEXTURE_ID: egui::TextureId = egui::TextureId::User(1);
 
 pub use scene::{
-    CameraView, DrawItem, MATERIAL_DEFAULT, MESH_CUBE, MESH_PLANE, MESH_SPHERE, TEXTURE_WHITE,
+    CameraView, DrawItem, MATERIAL_DEFAULT, MESH_CUBE, MESH_PLANE, MESH_QUAD, MESH_SPHERE,
+    TEXTURE_WHITE,
 };
 
 const CLEAR_COLOR: [f32; 4] = [0.043, 0.045, 0.05, 1.0];

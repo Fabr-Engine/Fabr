@@ -25,6 +25,7 @@ pub enum GlMesh {
     Cube,
     Sphere,
     Plane,
+    Quad,
 }
 
 impl GlMesh {
@@ -33,6 +34,7 @@ impl GlMesh {
             GlMesh::Cube => 0,
             GlMesh::Sphere => 1,
             GlMesh::Plane => 2,
+            GlMesh::Quad => 3,
         }
     }
 }
@@ -95,7 +97,7 @@ pub struct GlRenderer {
     info: String,
     pbr: PbrProgram,
     unlit: UnlitProgram,
-    meshes: [GpuMesh; 3],
+    meshes: [GpuMesh; 4],
     instance_buffer: glow::Buffer,
 }
 
@@ -168,6 +170,7 @@ impl GlRenderer {
             create_mesh(&gl, instance_buffer, &fabr_asset::cube())?,
             create_mesh(&gl, instance_buffer, &fabr_asset::sphere(32, 20))?,
             create_mesh(&gl, instance_buffer, &fabr_asset::plane(1.0))?,
+            create_mesh(&gl, instance_buffer, &fabr_asset::quad())?,
         ];
 
         unsafe {
@@ -293,7 +296,7 @@ impl GlRenderer {
                             camera.eye[2],
                         );
                     }
-                    ShaderKind::Unlit => {
+                    ShaderKind::Unlit | ShaderKind::Sprite => {
                         let unlit = &self.unlit;
                         self.gl.use_program(Some(unlit.program));
                         self.gl.uniform_matrix_4_f32_slice(

@@ -7,15 +7,17 @@ use serde::{Deserialize, Serialize};
 pub enum ShaderKind {
     Pbr,
     Unlit,
+    Sprite,
 }
 
 impl ShaderKind {
-    pub const ALL: [ShaderKind; 2] = [ShaderKind::Pbr, ShaderKind::Unlit];
+    pub const ALL: [ShaderKind; 3] = [ShaderKind::Pbr, ShaderKind::Unlit, ShaderKind::Sprite];
 
     pub fn label(self) -> &'static str {
         match self {
             ShaderKind::Pbr => "Fabr/PBR",
             ShaderKind::Unlit => "Fabr/Unlit",
+            ShaderKind::Sprite => "Fabr/Sprite",
         }
     }
 }
