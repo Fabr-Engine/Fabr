@@ -1,0 +1,58 @@
+name: PR Agent
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, review_requested]
+  issue_comment:
+    types: [created, edited]
+  pull_request_review_comment:
+    types: [created]
+
+concurrency:
+  group: pr-agent-${{ github.event.pull_request.number || github.event.issue.number || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  pr_agent_job:
+    if: ${{ github.event.sender.type != 'Bot' && (github.event_name != 'issue_comment' || github.event.issue.pull_request != null) }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PR-Agent
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "pr-agent==0.51.0"
+      - name: Start Kado API proxy
+        run: |
+          nohup python .github/scripts/kado_proxy.py >"$RUNNER_TEMP/kado-proxy.log" 2>&1 &
+          for _ in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:7878/health >/dev/null; then
+              exit 0
+            fi
+            sleep 0.25
+          done
+          cat "$RUNNER_TEMP/kado-proxy.log"
+          exit 1
+      - name: Run PR Agent
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENAI__KEY: ${{ secrets.KADO_API_KEY }}
+          OPENAI__API_BASE: http://127.0.0.1:7878/v1
+          OPENAI_KEY: ${{ secrets.KADO_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.KADO_API_KEY }}
+          OPENAI_API_BASE: http://127.0.0.1:7878/v1
+          config.model: "openai/kado"
+          config.fallback_models: '["openai/kado"]'
+          github_action_config.auto_review: "true"
+          github_action_config.auto_describe: "true"
+          github_action_config.auto_improve: "true"
+          github_action_config.handle_push_trigger: "true"
+          github_action_config.push_commands: '["/review"]'
+        run: python -m pr_agent.servers.github_action_runner

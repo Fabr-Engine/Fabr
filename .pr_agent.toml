@@ -1,0 +1,76 @@
+# PR-Agent configuration for Fabr.
+# The model is served through the loopback Kado proxy started in
+# .github/workflows/pr_agent.yml (Kado requires a safety_identifier field that
+# the proxy adds to every inference request).
+
+[config]
+model = "openai/kado"
+fallback_models = ["openai/kado"]
+custom_model_max_tokens = 64000
+max_model_tokens = 64000
+max_description_tokens = 800
+max_commits_tokens = 800
+ai_timeout = 300
+num_retries = 3
+temperature = 0.2
+response_language = "en-US"
+publish_output_progress = false
+enable_auto_approval = false
+repo_context_files = ["AGENTS.md", "docs/API_COVERAGE.md", "NOTES.md"]
+repo_context_max_lines = 800
+
+[pr_reviewer]
+require_score_review = true
+require_tests_review = true
+require_security_review = true
+require_estimate_effort_to_review = true
+require_risk_assessment = true
+require_merge_recommendation = true
+require_priority_files = true
+require_failure_modes = true
+require_todo_scan = true
+require_ticket_analysis_review = false
+require_can_be_split_review = true
+num_max_findings = 10
+min_finding_confidence = 3
+inline_key_issues = true
+persistent_comment = true
+persistent_finding_state = true
+show_previous_findings_summary = true
+enable_review_labels_security = true
+enable_review_labels_effort = true
+enable_intro_text = true
+enable_help_text = false
+extra_instructions = """
+Fabr is a from-scratch Rust 3D game engine (crates/fabr_*) with a Unity-shaped scripting SDK
+implemented once in an op table and exposed to Lua, C# (Roslyn + hostfxr) and Rust cdylib hosts.
+When reviewing:
+- Prioritise correctness bugs, panics/UB, FFI and resource-lifetime issues, platform/CI build
+  breaks, data loss in scene/prefab cook and load paths, and silent behaviour regressions in
+  the scripting hosts or physics/input/render loops.
+- Check that documented API behaviour in docs/sdk/*.md and docs/API_COVERAGE.md matches the code;
+  flag newly public behaviour that ships without a test or docs.
+- Flag performance regressions that could show up in the 10k/1M cube benchmarks
+  (per-object allocation in hot render/script paths, extra per-frame world scans or GPU uploads).
+- Do not report formatting or naming preferences that rustfmt/clippy already enforce; AGENTS.md is
+  the repository style contract (no stray comments, no TODOs/stubs, tests must prove behaviour).
+- Findings must be concrete: file, line, why it is wrong and a minimal fix. Skip speculative
+  nitpicks; if nothing serious is wrong, say so.
+"""
+
+[pr_code_suggestions]
+committable_code_suggestions = true
+extra_instructions = """
+Suggest small, self-contained patches that keep `cargo clippy --workspace --all-targets -- -D warnings`
+and `cargo test --workspace` green. Prefer fixes that match the existing op-table/host/World patterns
+instead of introducing new abstractions. Never suggest weakening or deleting tests.
+"""
+
+[pr_description]
+enable_pr_diagram = true
+enable_semantic_files_types = true
+publish_labels = false
+extra_instructions = """
+Summarise behaviour changes, tests and documentation updates. Call out divergences from Unity and
+any benchmark or memory impact.
+"""
