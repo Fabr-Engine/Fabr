@@ -20,6 +20,22 @@ jobs:
       issues: write
       pull-requests: write
       contents: write
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      OPENAI__KEY: ${{ secrets.KADO_API_KEY }}
+      OPENAI__API_BASE: http://127.0.0.1:7878/v1
+      OPENAI_KEY: ${{ secrets.KADO_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.KADO_API_KEY }}
+      OPENAI_API_BASE: http://127.0.0.1:7878/v1
+      # PR-Agent reads .pr_agent.toml from the default branch unless told otherwise.
+      PR_AGENT_CONFIG_BRANCH: sdk-1.0
+      config.model: "openai/kado"
+      config.fallback_models: '["openai/kado"]'
+      github_action_config.auto_review: "true"
+      github_action_config.auto_describe: "true"
+      github_action_config.auto_improve: "true"
+      github_action_config.handle_push_trigger: "true"
+      github_action_config.push_commands: '["/review"]'
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -41,19 +57,4 @@ jobs:
           cat "$RUNNER_TEMP/kado-proxy.log"
           exit 1
       - name: Run PR Agent
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          OPENAI__KEY: ${{ secrets.KADO_API_KEY }}
-          OPENAI__API_BASE: http://127.0.0.1:7878/v1
-          OPENAI_KEY: ${{ secrets.KADO_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.KADO_API_KEY }}
-          OPENAI_API_BASE: http://127.0.0.1:7878/v1
-          PR_AGENT_CONFIG_BRANCH: sdk-1.0
-          config.model: "openai/kado"
-          config.fallback_models: '["openai/kado"]'
-          github_action_config.auto_review: "true"
-          github_action_config.auto_describe: "true"
-          github_action_config.auto_improve: "true"
-          github_action_config.handle_push_trigger: "true"
-          github_action_config.push_commands: '["/improve"]'
         run: python -m pr_agent.servers.github_action_runner
