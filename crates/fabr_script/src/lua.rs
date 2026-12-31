@@ -794,6 +794,69 @@ fn build_lua(runtime: &Runtime) -> mlua::Result<Lua> {
         })?,
     )?;
 
+    let rt = runtime.clone();
+    fabr.set(
+        "set_maximum_delta_time",
+        lua.create_function(move |_, v: f64| -> mlua::Result<()> {
+            rt.execute(Op::SetMaximumDeltaTime, &[Value::Num(v)])
+                .map_err(rt_err)?;
+            Ok(())
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "get_maximum_delta_time",
+        lua.create_function(move |_, ()| -> mlua::Result<f64> {
+            Ok(
+                match rt.execute(Op::GetMaximumDeltaTime, &[]).map_err(rt_err)? {
+                    Value::Num(n) => n,
+                    _ => 0.0,
+                },
+            )
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "set_velocity",
+        lua.create_function(
+            move |_, (h, x, y, z): (u64, f64, f64, f64)| -> mlua::Result<()> {
+                rt.execute(
+                    Op::SetVelocity,
+                    &[
+                        Value::Handle(h),
+                        Value::Vec3([x as f32, y as f32, z as f32]),
+                    ],
+                )
+                .map_err(rt_err)?;
+                Ok(())
+            },
+        )?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "get_velocity",
+        lua.create_function(move |_, h: u64| -> mlua::Result<(f64, f64, f64)> {
+            vec3_ret(&rt, Op::GetVelocity, h)
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "add_force",
+        lua.create_function(
+            move |_, (h, x, y, z): (u64, f64, f64, f64)| -> mlua::Result<()> {
+                rt.execute(
+                    Op::AddForce,
+                    &[
+                        Value::Handle(h),
+                        Value::Vec3([x as f32, y as f32, z as f32]),
+                    ],
+                )
+                .map_err(rt_err)?;
+                Ok(())
+            },
+        )?,
+    )?;
+
     lua.globals().set("_fabr", fabr)?;
     lua.load(include_str!("lua_sdk.lua"))
         .set_name("fabr_sdk")

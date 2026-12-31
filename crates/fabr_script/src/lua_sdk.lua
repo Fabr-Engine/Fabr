@@ -389,6 +389,65 @@ function Random.Range(min, max)
   end
   return min + (max - min) * next_rand()
 end
+function Random.insideUnitCircle()
+  local angle = next_rand() * math.pi * 2
+  local r = math.sqrt(next_rand())
+  return Vector2(math.cos(angle) * r, math.sin(angle) * r)
+end
+function Random.onUnitSphere()
+  local z = next_rand() * 2 - 1
+  local angle = next_rand() * math.pi * 2
+  local r = math.sqrt(math.max(0, 1 - z * z))
+  return Vector3(math.cos(angle) * r, math.sin(angle) * r, z)
+end
+function Random.insideUnitSphere()
+  return Random.onUnitSphere() * (next_rand() ^ (1 / 3))
+end
+
+-- Color ---------------------------------------------------------------------
+
+local C = {}
+local cmt = {}
+local function color(r, g, b, a)
+  return setmetatable({ r = r or 0, g = g or 0, b = b or 0, a = a == nil and 1 or a }, cmt)
+end
+cmt.__index = C
+cmt.__eq = function(x, y)
+  return x.r == y.r and x.g == y.g and x.b == y.b and x.a == y.a
+end
+cmt.__tostring = function(c)
+  return "RGBA(" .. c.r .. ", " .. c.g .. ", " .. c.b .. ", " .. c.a .. ")"
+end
+setmetatable(C, { __call = function(_, r, g, b, a) return color(r, g, b, a) end })
+Color = C
+C.white = color(1, 1, 1, 1)
+C.black = color(0, 0, 0, 1)
+C.red = color(1, 0, 0, 1)
+C.green = color(0, 1, 0, 1)
+C.blue = color(0, 0, 1, 1)
+C.yellow = color(1, 0.92, 0.016, 1)
+C.cyan = color(0, 1, 1, 1)
+C.magenta = color(1, 0, 1, 1)
+C.gray = color(0.5, 0.5, 0.5, 1)
+C.grey = C.gray
+C.clear = color(0, 0, 0, 0)
+function C.Lerp(a, b, t)
+  t = math.max(0, math.min(1, t))
+  return color(
+    a.r + (b.r - a.r) * t,
+    a.g + (b.g - a.g) * t,
+    a.b + (b.b - a.b) * t,
+    a.a + (b.a - a.a) * t
+  )
+end
+function C.LerpUnclamped(a, b, t)
+  return color(
+    a.r + (b.r - a.r) * t,
+    a.g + (b.g - a.g) * t,
+    a.b + (b.b - a.b) * t,
+    a.a + (b.a - a.a) * t
+  )
+end
 
 -- Time ----------------------------------------------------------------------
 
@@ -403,12 +462,15 @@ Time = setmetatable({}, {
     elseif key == "timeScale" then return F.time_scale()
     elseif key == "frameCount" then return F.frame_count()
     elseif key == "realtimeSinceStartup" then return F.realtime_since_startup()
+    elseif key == "maximumDeltaTime" then return F.get_maximum_delta_time()
     end
     return nil
   end,
   __newindex = function(_, key, value)
     if key == "timeScale" then
       F.set_time_scale(value)
+    elseif key == "maximumDeltaTime" then
+      F.set_maximum_delta_time(value)
     else
       error("Time." .. tostring(key) .. " is read-only")
     end
@@ -565,6 +627,29 @@ wrap_audiosource = function(h)
   return setmetatable({ _h = h }, audiosource_mt)
 end
 
+local rigidbody_mt = {}
+rigidbody_mt.__index = function(self, key)
+  local h = self._h
+  if key == "velocity" then
+    return vec(F.get_velocity(h))
+  elseif key == "AddForce" then
+    return function(self, force)
+      F.add_force(self._h, force.x or 0, force.y or 0, force.z or 0)
+    end
+  end
+  return nil
+end
+rigidbody_mt.__newindex = function(self, key, value)
+  if key == "velocity" then
+    F.set_velocity(self._h, value.x or 0, value.y or 0, value.z or 0)
+  else
+    rawset(self, key, value)
+  end
+end
+local function wrap_rigidbody(h)
+  return setmetatable({ _h = h }, rigidbody_mt)
+end
+
 local meshrenderer_mt = {}
 meshrenderer_mt.__index = function(self, key)
   local h = self._h
@@ -668,6 +753,11 @@ gameobject_mt.__index = function(self, key)
           return nil
         end
         return wrap_spriterenderer(self._h)
+      elseif name == "Rigidbody" then
+        if not F.has_component(self._h, name) then
+          return nil
+        end
+        return wrap_rigidbody(self._h)
       end
       return nil
     end
@@ -709,6 +799,11 @@ Debug = {
   Log = function(msg) F.log(tostring(msg)) end,
   LogWarning = function(msg) F.log(tostring(msg)) end,
   LogError = function(msg) F.log(tostring(msg)) end,
+  Assert = function(condition, message)
+    if not condition then
+      F.log("[assert] " .. tostring(message or "assertion failed"))
+    end
+  end,
 }
 
 function __fabr_bind(h)

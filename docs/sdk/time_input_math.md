@@ -15,11 +15,11 @@ Runtime clock shared by every host (`RuntimeState` / ops 14–15, 43–50).
 | `Time.timeScale` | `Time.timeScale = x` | `Time.timeScale = x` | `ctx.set_time_scale(x)` | Scales `deltaTime`, physics accumulator and fixed steps. Non-negative numbers only. |
 | `Time.frameCount` | `Time.frameCount` | `Time.frameCount` | `ctx.frame_count()` | Frames advanced (`0` in `Awake`/`Start`). |
 | `Time.realtimeSinceStartup` | `Time.realtimeSinceStartup` | `Time.realtimeSinceStartup` | `ctx.realtime_since_startup()` | Wall-clock seconds since the runtime was created. |
+| `Time.maximumDeltaTime` | `Time.maximumDeltaTime = x` | `Time.maximumDeltaTime = x` | `ctx.maximum_delta_time()` / `ctx.set_maximum_delta_time(x)` | Clamp for the unscaled frame delta (default 0.3333 s). Must be positive. |
 
-The frame delta is clamped to Unity's default `maximumDeltaTime` of 0.3333 s before scaling.
+The unscaled frame delta is clamped to `maximumDeltaTime` (default 0.3333 s) before scaling.
 `Awake`/`Start` run with `deltaTime = 0`; the first `Update` sees the first frame's delta.
-
-Divergence: `maximumDeltaTime` is fixed (not writable), and there is no `Time.smoothDeltaTime`.
+Divergence: there is no `Time.smoothDeltaTime`.
 
 ## Input
 
@@ -97,12 +97,33 @@ C# `Quaternion` has `identity` and the same static methods.
 ### Random
 
 `Random.value`, `Random.Range(min, max)` (integer overload returns an integer in `[min, max)`,
-float overload returns a float in `[min, max]`), `Random.InitState(seed)`. Lua uses a per-state
-LCG (deterministic across runs); C# uses `System.Random`. Not tied to the engine yet (no
-`Random.insideUnitSphere` / `rotation`).
+float overload returns a float in `[min, max]`), `Random.InitState(seed)`, `insideUnitCircle`,
+`onUnitSphere`, `insideUnitSphere`. Lua uses a per-state LCG (deterministic across runs); C#
+uses `System.Random`. Not tied to the engine (no `Random.rotation`).
 
-Divergences from Unity: no `Matrix4x4`, `Bounds`, `Color`, `Ray`/`RaycastHit` value types; no
-`Vector3Int`; no `Mathf.SmoothDamp`.
+### Color
+
+`Color(r, g, b, a)` with `r/g/b/a` fields, constants `white`, `black`, `red`, `green`, `blue`,
+`yellow`, `cyan`, `magenta`, `gray`/`grey`, `clear`, and `Color.Lerp`. Lua and C#.
+
+### Debug
+
+`Debug.Log`, `LogWarning`, `LogError`; `Debug.Assert(condition, message)` logs
+`[assert] <message>` when the condition is false (Lua `Debug.Assert(cond, msg)`, C#
+`Debug.Assert(cond, msg)`). No stack trace or editor break.
+
+### Rigidbody velocity
+
+`Rigidbody.velocity` get/set and `AddForce(force)` are exposed in Lua
+(`gameObject:GetComponent("Rigidbody")`), C# (`GetComponent<Rigidbody>()`) and Rust
+(`ctx.velocity`, `ctx.set_velocity`, `ctx.add_force`). `AddForce` adds
+`force / mass * Time.fixedDeltaTime` to the velocity immediately (no continuous force
+accumulation or torque; kinematic bodies ignore it).
+
+Divergences from Unity: no `Matrix4x4`, `Bounds`, `Ray`/`RaycastHit` value types; no
+`Vector3Int`; no `Mathf.SmoothDamp`, `AddTorque` or `AddExplosionForce`.
 
 Tests: `runtime_time_and_input_ops`, `lua_script_uses_math_time_and_input`,
-`csharp_script_uses_math_time_and_input` in `crates/fabr_script/src/lib.rs`.
+`csharp_script_uses_math_time_and_input`, `runtime_max_delta_time_velocity_and_add_force`,
+`lua_color_random_assert_and_rigidbody`, `csharp_misc_types_and_rigidbody` in
+`crates/fabr_script/src/lib.rs`.

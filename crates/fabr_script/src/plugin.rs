@@ -368,6 +368,32 @@ impl<'a> Context<'a> {
         let _ = self.call(Op::SetTimeScale, &[Value::Num(f64::from(scale))]);
     }
 
+    /// Unity: `Time.maximumDeltaTime`.
+    pub fn maximum_delta_time(&self) -> f32 {
+        self.num(Op::GetMaximumDeltaTime, &[]) as f32
+    }
+
+    pub fn set_maximum_delta_time(&self, value: f32) {
+        let _ = self.call(Op::SetMaximumDeltaTime, &[Value::Num(f64::from(value))]);
+    }
+
+    /// Unity: `Rigidbody.velocity`.
+    pub fn velocity(&self, handle: u64) -> Vec3 {
+        match self.call(Op::GetVelocity, &[Value::Handle(handle)]) {
+            Ok(Value::Vec3(v)) => Vec3::from_array(v),
+            _ => Vec3::ZERO,
+        }
+    }
+
+    pub fn set_velocity(&self, handle: u64, velocity: Vec3) {
+        let _ = self.call(Op::SetVelocity, &[Value::Handle(handle), vec3(velocity)]);
+    }
+
+    /// Unity-style `Rigidbody.AddForce`: adds `force / mass * fixedDeltaTime` to velocity.
+    pub fn add_force(&self, handle: u64, force: Vec3) {
+        let _ = self.call(Op::AddForce, &[Value::Handle(handle), vec3(force)]);
+    }
+
     /// Unity: `Time.frameCount`.
     pub fn frame_count(&self) -> u64 {
         self.num(Op::GetFrameCount, &[]) as u64

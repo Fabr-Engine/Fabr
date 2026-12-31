@@ -65,7 +65,7 @@ the Notes column.
 | `Time.timeScale` | done | Scales `deltaTime`, physics and `FixedUpdate` cadence; non-negative. |
 | `Time.frameCount` | done | |
 | `Time.realtimeSinceStartup` | done | Seconds since the runtime started. |
-| `Time.maximumDeltaTime` | partial | Fixed at 0.3333 s, not writable. |
+| `Time.maximumDeltaTime` | done | Clamps the unscaled frame delta (default 0.3333 s); writable in Lua/C#/Rust. |
 
 ## Input
 
@@ -90,8 +90,8 @@ the Notes column.
 | `Matrix4x4` | missing | No script-facing matrix type. |
 | `Ray` / `RaycastHit` | partial | `Physics.Raycast` returns the hit `GameObject`; no hit point/normal/distance. |
 | `Bounds` | missing | |
-| `Color` | missing | Sprite/material colour is set through component fields. |
-| `Random` | partial | `value`, `Range` (int/float), `InitState`; no `insideUnitSphere`/`rotation`. |
+| `Color` | done | Lua and C# `Color` value type (constants, `Lerp`); material/sprite colour setters still take `Vector3` RGB. |
+| `Random` | partial | `value`, `Range` (int/float), `InitState`, `insideUnitCircle`, `onUnitSphere`, `insideUnitSphere`; no `rotation`. |
 
 ## Scenes and serialization
 
@@ -147,7 +147,7 @@ the Notes column.
 
 | Area | Status | Notes |
 |---|---|---|
-| `Rigidbody` (velocity, kinematic, gravity, mass) | partial | Gravity integration and kinematic bodies; no `AddForce`/torque/inertia. |
+| `Rigidbody` (velocity, kinematic, gravity, mass) | partial | `velocity` get/set and `AddForce` in Lua/C#/Rust (immediate `force/mass*fixedDeltaTime`); kinematic/gravity/mass from scene/editor; no continuous force accumulation, torque or inertia. |
 | `BoxCollider` / `SphereCollider` | done | Static push-out, triggers. |
 | `Physics.Raycast` | partial | Returns the hit object only; no `RaycastAll`, `SphereCast`, `OverlapSphere`, layers. |
 | `Physics.gravity` | partial | Fixed -9.81, not writable. |
@@ -207,6 +207,6 @@ the Notes column.
 | Area | Status | Notes |
 |---|---|---|
 | `Debug.Log` / `LogWarning` / `LogError` | done | All three record to the log list; no severity levels. |
-| `Debug.Assert` | missing | |
+| `Debug.Assert` | done | Logs `[assert] <message>` when the condition is false. |
 | `Debug.DrawLine` / Gizmos | missing | |
 | Script error reporting | done | Errors are captured per script instance and surfaced in the editor/player. |

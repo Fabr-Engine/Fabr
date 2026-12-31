@@ -1732,4 +1732,149 @@ public class EnableLate : FabrBehaviour
         );
         let _ = std::fs::remove_file(&path);
     }
+    #[test]
+    fn runtime_max_delta_time_velocity_and_add_force() {
+        let mut world = World::new();
+        let obj = world.create_object("Body", None);
+        world.add_component(obj, fabr_scene::Rigidbody::default());
+        let rt = Runtime::new(world);
+        rt.execute(Op::SetMaximumDeltaTime, &[Value::Num(0.05)])
+            .unwrap();
+        let Value::Num(max_dt) = rt.execute(Op::GetMaximumDeltaTime, &[]).unwrap() else {
+            panic!("max dt");
+        };
+        assert!((max_dt - 0.05).abs() < 1e-6);
+        assert!(
+            rt.execute(Op::SetMaximumDeltaTime, &[Value::Num(0.0)])
+                .is_err()
+        );
+        assert_eq!(
+            rt.execute(Op::GetVelocity, &[Value::Handle(obj.bits())])
+                .unwrap(),
+            Value::Vec3([0.0, 0.0, 0.0])
+        );
+        rt.execute(
+            Op::AddForce,
+            &[Value::Handle(obj.bits()), Value::Vec3([10.0, 0.0, 0.0])],
+        )
+        .unwrap();
+        let Value::Vec3(v) = rt
+            .execute(Op::GetVelocity, &[Value::Handle(obj.bits())])
+            .unwrap()
+        else {
+            panic!("velocity");
+        };
+        assert!((v[0] - 0.2).abs() < 1e-5, "force * dt / mass: {v:?}");
+        rt.execute(
+            Op::SetVelocity,
+            &[Value::Handle(obj.bits()), Value::Vec3([0.0, 3.0, 0.0])],
+        )
+        .unwrap();
+        assert_eq!(
+            rt.execute(Op::GetVelocity, &[Value::Handle(obj.bits())])
+                .unwrap(),
+            Value::Vec3([0.0, 3.0, 0.0])
+        );
+        let _ = rt;
+    }
+
+    #[test]
+    fn lua_color_random_assert_and_rigidbody() {
+        let path = temp_script(
+            "misc.lua",
+            r#"
+function Start()
+  local c = Color.Lerp(Color.black, Color.white, 0.5)
+  Debug.Log(string.format("color %.2f %.2f %.2f %.1f", c.r, c.g, c.b, c.a))
+  Random.InitState(42)
+  local v = Random.insideUnitSphere()
+  Debug.Log("sphere " .. tostring(v.magnitude <= 1.0))
+  local r = Random.Range(1, 10)
+  Debug.Log("range " .. tostring(r >= 1 and r < 10))
+  Debug.Assert(1 == 1, "ok")
+  Debug.Assert(false, "bad thing")
+  Time.maximumDeltaTime = 0.05
+  Debug.Log(string.format("maxdt %.2f", Time.maximumDeltaTime))
+  gameObject:AddComponent("Rigidbody")
+  local body = gameObject:GetComponent("Rigidbody")
+  body.velocity = Vector3(1, 0, 0)
+  body:AddForce(Vector3(10, 0, 0))
+  Debug.Log(string.format("vel %.2f", body.velocity.x))
+end
+function Update()
+  Debug.Log(string.format("delta %.2f", Time.deltaTime))
+end
+"#,
+        );
+        let mut scene = scripted_scene(&path);
+        let id = scene.objects[0].id;
+        scene.object_mut(id).unwrap().transform_mut().position = Vec3::ZERO;
+        let mut engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert!(
+            logs.contains(&"color 0.50 0.50 0.50 1.0".to_owned()),
+            "{logs:?}"
+        );
+        assert!(logs.contains(&"sphere true".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"range true".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"[assert] bad thing".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"maxdt 0.05".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"vel 1.20".to_owned()), "{logs:?}");
+        engine.update(0.5);
+        let logs = engine.logs();
+        assert!(
+            logs.contains(&"delta 0.05".to_owned()),
+            "maximumDeltaTime clamps delta: {logs:?}"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn csharp_misc_types_and_rigidbody() {
+        let path = temp_script(
+            "Misc.cs",
+            r#"
+using System.Globalization;
+using Fabr;
+
+public class Misc : FabrBehaviour
+{
+    public override void Start()
+    {
+        Color c = Color.Lerp(Color.black, Color.white, 0.5f);
+        Debug.Log("cs color " + c.r.ToString("0.00", CultureInfo.InvariantCulture));
+        Random.InitState(7);
+        Vector3 v = Random.insideUnitSphere;
+        Debug.Log("cs sphere " + (v.magnitude <= 1.0001f));
+        Debug.Assert(false, "cs assert");
+        Time.maximumDeltaTime = 0.05f;
+        Debug.Log("cs maxdt " + Time.maximumDeltaTime.ToString("0.00", CultureInfo.InvariantCulture));
+        gameObject.AddComponent<Rigidbody>();
+        Rigidbody body = gameObject.GetComponent<Rigidbody>();
+        body.velocity = new Vector3(1f, 0f, 0f);
+        body.AddForce(new Vector3(10f, 0f, 0f));
+        Debug.Log("cs vel " + body.velocity.x.ToString("0.00", CultureInfo.InvariantCulture));
+    }
+
+    public override void Update() { }
+}
+"#,
+        );
+        let scene = scripted_scene(&path);
+        let engine = ScriptEngine::new(&scene);
+        if engine.errors().iter().any(|e| e.contains("dotnet")) {
+            let _ = std::fs::remove_file(&path);
+            eprintln!("skipping C# test: dotnet unavailable");
+            return;
+        }
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert!(logs.contains(&"cs color 0.50".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"cs sphere True".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"[assert] cs assert".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"cs maxdt 0.05".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"cs vel 1.20".to_owned()), "{logs:?}");
+        let _ = std::fs::remove_file(&path);
+    }
 }

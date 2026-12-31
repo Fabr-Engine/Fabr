@@ -675,8 +675,12 @@ impl ScriptEngine {
     /// events) and then runs Update hooks, reloading changed scripts.
     pub fn update(&mut self, dt: f32) {
         self.refresh_lifecycle();
-        // Unity: Time.maximumDeltaTime defaults to 0.3333 s and applies to the unscaled delta.
-        let raw_dt = dt.clamp(0.0, 1.0 / 3.0);
+        // Unity: maximumDeltaTime (default 0.3333 s) clamps the unscaled frame delta.
+        let max_dt = self
+            .runtime
+            .with_state(|s| s.maximum_delta_time)
+            .max(0.0001);
+        let raw_dt = dt.clamp(0.0, max_dt);
         self.runtime.step(raw_dt);
         let frame_dt = self.runtime.with_state(|s| s.delta_time);
         self.accumulator += frame_dt;

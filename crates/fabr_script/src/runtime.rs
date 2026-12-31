@@ -95,6 +95,11 @@ pub enum Op {
     SetSpriteSize = 71,
     GetMaterialMetallic = 72,
     GetMaterialRoughness = 73,
+    SetMaximumDeltaTime = 74,
+    GetMaximumDeltaTime = 75,
+    SetVelocity = 76,
+    GetVelocity = 77,
+    AddForce = 78,
 }
 
 impl Op {
@@ -173,6 +178,11 @@ impl Op {
             71 => Op::SetSpriteSize,
             72 => Op::GetMaterialMetallic,
             73 => Op::GetMaterialRoughness,
+            74 => Op::SetMaximumDeltaTime,
+            75 => Op::GetMaximumDeltaTime,
+            76 => Op::SetVelocity,
+            77 => Op::GetVelocity,
+            78 => Op::AddForce,
             _ => return None,
         })
     }
@@ -254,6 +264,7 @@ pub struct RuntimeState {
     pub time_scale: f32,
     pub fixed_delta_time: f32,
     pub fixed_time: f32,
+    pub maximum_delta_time: f32,
     pub frame_count: u64,
     pub started: Instant,
     pub input: InputState,
@@ -835,6 +846,49 @@ impl RuntimeState {
                 };
                 Ok(Value::Str(name.to_owned()))
             }
+            Op::SetMaximumDeltaTime => {
+                let value = args.first().and_then(Value::as_f64).unwrap_or(0.3333) as f32;
+                if !value.is_finite() || value <= 0.0 {
+                    return Err("SetMaximumDeltaTime: expected a positive number".to_owned());
+                }
+                self.maximum_delta_time = value;
+                Ok(Value::Nil)
+            }
+            Op::GetMaximumDeltaTime => Ok(Value::Num(f64::from(self.maximum_delta_time))),
+            Op::SetVelocity => {
+                let handle = self.arg_handle(args, 0)?;
+                let v = self.arg_vec3(args, 1)?;
+                let h = self.object(handle)?;
+                let Some(body) = self.world.get_mut::<Rigidbody>(h) else {
+                    return Err("SetVelocity: object has no Rigidbody".to_owned());
+                };
+                body.velocity = v;
+                Ok(Value::Nil)
+            }
+            Op::GetVelocity => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let body = self
+                    .world
+                    .get::<Rigidbody>(h)
+                    .ok_or_else(|| "GetVelocity: object has no Rigidbody".to_owned())?;
+                Ok(Value::Vec3(body.velocity.to_array()))
+            }
+            Op::AddForce => {
+                let handle = self.arg_handle(args, 0)?;
+                let force = self.arg_vec3(args, 1)?;
+                let h = self.object(handle)?;
+                let dt = self.fixed_delta_time;
+                let Some(body) = self.world.get_mut::<Rigidbody>(h) else {
+                    return Err("AddForce: object has no Rigidbody".to_owned());
+                };
+                if body.is_kinematic {
+                    return Ok(Value::Nil);
+                }
+                let mass = if body.mass > 0.0 { body.mass } else { 1.0 };
+                body.velocity += force * (dt / mass);
+                Ok(Value::Nil)
+            }
             Op::GetMaterialMetallic => {
                 let handle = self.arg_handle(args, 0)?;
                 let h = self.object(handle)?;
@@ -1056,6 +1110,7 @@ impl Runtime {
                 time_scale: 1.0,
                 fixed_delta_time: 0.02,
                 fixed_time: 0.0,
+                maximum_delta_time: 1.0 / 3.0,
                 frame_count: 0,
                 started: Instant::now(),
                 input: InputState::default(),

@@ -398,6 +398,29 @@ namespace Fabr
         public static float Range(float min, float max) => min + (float)rng.NextDouble() * (max - min);
 
         public static int Range(int min, int max) => min <= max ? rng.Next(min, max) : rng.Next(max, min);
+
+        public static Vector2 insideUnitCircle
+        {
+            get
+            {
+                double angle = rng.NextDouble() * Math.PI * 2.0;
+                double r = Math.Sqrt(rng.NextDouble());
+                return new Vector2((float)(Math.Cos(angle) * r), (float)(Math.Sin(angle) * r));
+            }
+        }
+
+        public static Vector3 onUnitSphere
+        {
+            get
+            {
+                float z = (float)rng.NextDouble() * 2f - 1f;
+                double angle = rng.NextDouble() * Math.PI * 2.0;
+                double r = Math.Sqrt(Math.Max(0.0, 1.0 - z * z));
+                return new Vector3((float)(Math.Cos(angle) * r), (float)(Math.Sin(angle) * r), z);
+            }
+        }
+
+        public static Vector3 insideUnitSphere => onUnitSphere * (float)Math.Pow(rng.NextDouble(), 1.0 / 3.0);
     }
 
     public enum KeyCode
@@ -456,6 +479,12 @@ namespace Fabr
             set => Native.SetNum(47, value);
         }
 
+        public static float maximumDeltaTime
+        {
+            get => (float)Native.GetNumber(75);
+            set => Native.SetNum(74, value);
+        }
+
         internal static void Refresh()
         {
             deltaTime = (float)Native.GetNumber(14);
@@ -474,6 +503,46 @@ namespace Fabr
         public static void Log(object message) => Native.Log(message?.ToString() ?? "");
         public static void LogWarning(object message) => Log(message);
         public static void LogError(object message) => Log(message);
+
+        public static void Assert(bool condition, object message = null)
+        {
+            if (!condition)
+            {
+                Native.Log("[assert] " + (message?.ToString() ?? "assertion failed"));
+            }
+        }
+    }
+
+    public class Color
+    {
+        public float r, g, b, a;
+
+        public Color() { a = 1f; }
+
+        public Color(float r, float g, float b, float a = 1f)
+        {
+            this.r = r;
+            this.g = g;
+            this.b = b;
+            this.a = a;
+        }
+
+        public static Color white => new Color(1f, 1f, 1f, 1f);
+        public static Color black => new Color(0f, 0f, 0f, 1f);
+        public static Color red => new Color(1f, 0f, 0f, 1f);
+        public static Color green => new Color(0f, 1f, 0f, 1f);
+        public static Color blue => new Color(0f, 0f, 1f, 1f);
+        public static Color yellow => new Color(1f, 0.92f, 0.016f, 1f);
+        public static Color cyan => new Color(0f, 1f, 1f, 1f);
+        public static Color magenta => new Color(1f, 0f, 1f, 1f);
+        public static Color gray => new Color(0.5f, 0.5f, 0.5f, 1f);
+        public static Color clear => new Color(0f, 0f, 0f, 0f);
+
+        public static Color Lerp(Color x, Color y, float t)
+        {
+            t = Mathf.Clamp01(t);
+            return new Color(x.r + (y.r - x.r) * t, x.g + (y.g - x.g) * t, x.b + (y.b - x.b) * t, x.a + (y.a - x.a) * t);
+        }
     }
 
     public enum PrimitiveType
@@ -629,6 +698,20 @@ namespace Fabr
     public class Rigidbody : Component
     {
         internal Rigidbody(ulong handle) : base(handle) { }
+
+        public Vector3 velocity
+        {
+            get => Native.GetVec(77, handle);
+            set => Native.SetVec(76, handle, value);
+        }
+
+        public void AddForce(Vector3 force)
+        {
+            if (force != null)
+            {
+                Native.SetVec(78, handle, force);
+            }
+        }
     }
 
     public class BoxCollider : Component

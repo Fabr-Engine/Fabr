@@ -175,3 +175,14 @@ Real Wayland display, vsync off, MAILBOX, 200 frames (1M) / 300 frames (10k), in
 - Benchmarks: 10k / 1M re-run (see above) — no regressions.
 - Observer check of `collect.png`: 8 orbs + cube + ground all present, 8 shadows, no holes
   (frame is 958x1038 because the standalone player opens a portrait default window).
+
+## Coverage follow-up 2 — Time.maximumDeltaTime, Color, Random, Debug.Assert, Rigidbody velocity
+
+- Ops 74-78: Set/GetMaximumDeltaTime (engine clamp now uses the runtime value), Set/GetVelocity,
+  AddForce (velocity += force/mass*fixedDeltaTime). Lua `Time.maximumDeltaTime`,
+  `Color`, `Random.insideUnitCircle/onUnitSphere/insideUnitSphere`, `Debug.Assert`,
+  `Rigidbody` wrapper (velocity, AddForce); C# equivalents; Rust Context helpers.
+- Tests: `runtime_max_delta_time_velocity_and_add_force`, `lua_color_random_assert_and_rigidbody`,
+  `csharp_misc_types_and_rigidbody`. 97 tests pass, clippy/fmt clean.
+- Docs: time_input_math updated; API coverage rows updated (Color, Debug.Assert, Rigidbody).
+- Benchmarks re-run below — no regressions.
