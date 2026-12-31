@@ -146,3 +146,18 @@ Real Wayland display, vsync off, MAILBOX, 200 frames (1M) / 300 frames (10k), in
   `/tmp/opencode/ex-cs.png`.
 - README links documentation. Workspace 91 tests pass, clippy/fmt clean.
 - Benchmarks: **10k 0.790 ms**, **1M 14.61 ms** — no regression.
+
+## Step 8 — Collect sample game
+
+- `examples/collect/`: `scene.ember` (camera, light, ground, player cube, Game object with
+  AudioSource + spawner script), `player.lua` (WASD/arrow movement, bounds clamp, colour),
+  `game.lua` (spawns 8 orbs with `GameObject.CreatePrimitive`, animates/bobs them, distance
+  collection, score log, pickup audio, win message, `R` restart), `README.md`.
+- Automated check: `collect_sample_game_moves_and_collects` in `fabr_script` loads the real
+  scene, holds D for 70 frames, asserts the player moved, score shows `collect: score 1/8`,
+  one orb destroyed and no script errors.
+- Cooked with `fabr_build` to `/tmp/opencode/collect` (13 files, 512 KB package + player) and
+  run in the player; logs `collect: player ready`, `collect: pick up 8 orbs with WASD or
+  arrows`; screenshot `/tmp/opencode/collect.png` (47612 bytes).
+- Workspace 92 tests pass, clippy/fmt clean.
+- Benchmarks: **10k 0.780 ms**, **1M 14.59 ms** — no regression.

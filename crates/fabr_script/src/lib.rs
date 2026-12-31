@@ -1538,4 +1538,56 @@ public class MaterialEdit : FabrBehaviour
         );
         let _ = std::fs::remove_file(&path);
     }
+    #[test]
+    fn collect_sample_game_moves_and_collects() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut scene = Scene::load(&root.join("examples/collect/scene.ember")).unwrap();
+        for obj in &mut scene.objects {
+            for component in &mut obj.components {
+                match component {
+                    Component::Script(s) => {
+                        s.script = root.join(&s.script).to_string_lossy().into_owned();
+                    }
+                    Component::AudioSource(a) => {
+                        if let Some(clip) = &a.clip {
+                            a.clip = Some(root.join(clip).to_string_lossy().into_owned());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert!(
+            logs.contains(&"collect: player ready (WASD or arrows to move)".to_owned()),
+            "{logs:?}"
+        );
+        assert!(
+            logs.contains(&"collect: pick up 8 orbs with WASD or arrows".to_owned()),
+            "{logs:?}"
+        );
+
+        // Hold D (KeyCode.D = 100) for 70 frames: the player moves along +X into the orb at (6, 0).
+        engine.runtime().input_press(100);
+        for _ in 0..70 {
+            engine.update(1.0 / 60.0);
+        }
+        let world = engine.world();
+        let (player, _) = world.objects().find(|(_, o)| o.name == "Player").unwrap();
+        let pos = world.world_position(player).unwrap();
+        assert!(pos.x > 5.0, "player moved right: {pos:?}");
+        assert!((pos.z).abs() < 1e-4, "player stayed on z: {pos:?}");
+        let logs = engine.logs();
+        assert!(logs.contains(&"collect: score 1/8".to_owned()), "{logs:?}");
+        assert_eq!(
+            world
+                .objects()
+                .filter(|(_, o)| o.name.starts_with("Orb"))
+                .count(),
+            7
+        );
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+    }
 }
