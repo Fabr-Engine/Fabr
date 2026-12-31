@@ -12,7 +12,7 @@ the Notes column.
 |---|---|---|
 | `Object` (name, Instantiate, Destroy) | done | `Object.Instantiate` / `Object.Destroy` in Lua, C#, Rust. Destroying a parent destroys its children. |
 | `Object.FindObjectOfType` / `FindObjectsOfType` | missing | |
-| `GameObject` (name, transform, activeSelf, SetActive, Find, AddComponent, GetComponent) | partial | `name`, `transform`, `Find`, `GetComponent("AudioSource")` exist in Lua/C#/Rust; `SetActive`, runtime creation and general `AddComponent`/`GetComponent` missing. |
+| `GameObject` (name, transform, activeSelf, SetActive, Find, AddComponent, GetComponent) | done | `Create` / `CreatePrimitive`, `SetActive`, `activeSelf`, `activeInHierarchy`, `AddComponent`, `RemoveComponent`, `HasComponent`, `GetComponent` for component classes; Find skips inactive objects. Docs: `docs/sdk/gameobjects.md`. |
 | `GameObject` tags and layers | missing | |
 | `GameObject.CompareTag` | missing | |
 | `Component` (`gameObject`, `transform`, `name`) | done | Component handles are the owning `GameObject` handle. |
@@ -41,17 +41,17 @@ the Notes column.
 
 | Area | Status | Notes |
 |---|---|---|
-| `Transform.position` / `localPosition` | partial | Stored position is treated as world space; `localPosition` does not compensate for the parent. |
-| `Transform.rotation` / `localRotation` | partial | Local Euler degrees (inspector order, Z then X then Y); parent rotation is not composed. |
-| `Transform.eulerAngles` / `localEulerAngles` | partial | Same as `rotation` / `localRotation` (degrees). |
+| `Transform.position` / `localPosition` | done | `position` is world space; `localPosition` is parent-relative. Docs: `docs/sdk/gameobjects.md`. |
+| `Transform.rotation` / `localRotation` | done | Euler degrees (inspector order Z-X-Y); `rotation` is world, `localRotation` parent-relative. No quaternion script type yet. |
+| `Transform.eulerAngles` / `localEulerAngles` | done | Same as `rotation` / `localRotation` (degrees). |
 | `Transform.localScale` / `scale` / `lossyScale` | partial | `localScale` (alias `scale`); `lossyScale` is not exposed separately. |
-| `Transform.forward` / `right` / `up` | missing | |
-| `Transform.parent` / `SetParent` / `root` | missing | Hierarchy exists in scene/world data and rendering; no script API. |
-| `Transform.childCount` / `GetChild` | missing | |
-| `Transform.Find` | missing | |
+| `Transform.forward` / `right` / `up` | done | World-space unit vectors. |
+| `Transform.parent` / `SetParent` / `root` | done | `SetParent` keeps the world position/rotation by default; cycles rejected. World scale not preserved for non-uniform parents (documented). |
+| `Transform.childCount` / `GetChild` | done | |
+| `Transform.Find` | done | Direct child by name. |
 | `Transform.Translate` / `Rotate` | done | `Translate` moves in local space; `Rotate` takes Euler degrees. |
 | `Transform.RotateAround` / `LookAt` | missing | |
-| `Transform.TransformPoint` / `InverseTransformPoint` | missing | |
+| `Transform.TransformPoint` / `InverseTransformPoint` | done | |
 | `Transform.TransformDirection` / `InverseTransformDirection` | missing | |
 | `Transform.IsChildOf` / `DetachChildren` | missing | |
 

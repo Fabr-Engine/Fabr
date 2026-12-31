@@ -8,7 +8,10 @@ use std::sync::{Arc, Mutex};
 use fabr_audio::Mixer;
 use fabr_core::Handle;
 use fabr_math::{EulerRot, Quat, Vec3};
-use fabr_scene::{AudioSource, Transform};
+use fabr_scene::{
+    AudioListener, AudioSource, BoxCollider, Camera, Light, MeshKind, MeshRenderer, MeshSource,
+    Rigidbody, SphereCollider, SpriteRenderer, Transform,
+};
 use fabr_world::{World, WorldObject};
 
 use crate::value::Value;
@@ -36,6 +39,29 @@ pub enum Op {
     AudioPlay = 17,
     AudioStop = 18,
     Instantiate = 19,
+    CreateGameObject = 20,
+    CreatePrimitive = 21,
+    SetActive = 22,
+    GetActiveSelf = 23,
+    GetActiveInHierarchy = 24,
+    SetParent = 25,
+    GetParent = 26,
+    GetChildCount = 27,
+    GetChild = 28,
+    FindChild = 29,
+    GetRoot = 30,
+    GetLocalPosition = 31,
+    SetLocalPosition = 32,
+    GetLocalRotationEuler = 33,
+    SetLocalRotationEuler = 34,
+    GetForward = 35,
+    GetRight = 36,
+    GetUp = 37,
+    TransformPoint = 38,
+    InverseTransformPoint = 39,
+    AddComponent = 40,
+    RemoveComponent = 41,
+    HasComponent = 42,
 }
 
 impl Op {
@@ -60,6 +86,29 @@ impl Op {
             17 => Op::AudioPlay,
             18 => Op::AudioStop,
             19 => Op::Instantiate,
+            20 => Op::CreateGameObject,
+            21 => Op::CreatePrimitive,
+            22 => Op::SetActive,
+            23 => Op::GetActiveSelf,
+            24 => Op::GetActiveInHierarchy,
+            25 => Op::SetParent,
+            26 => Op::GetParent,
+            27 => Op::GetChildCount,
+            28 => Op::GetChild,
+            29 => Op::FindChild,
+            30 => Op::GetRoot,
+            31 => Op::GetLocalPosition,
+            32 => Op::SetLocalPosition,
+            33 => Op::GetLocalRotationEuler,
+            34 => Op::SetLocalRotationEuler,
+            35 => Op::GetForward,
+            36 => Op::GetRight,
+            37 => Op::GetUp,
+            38 => Op::TransformPoint,
+            39 => Op::InverseTransformPoint,
+            40 => Op::AddComponent,
+            41 => Op::RemoveComponent,
+            42 => Op::HasComponent,
             _ => return None,
         })
     }
@@ -109,7 +158,7 @@ impl RuntimeState {
                 let found = self
                     .world
                     .objects()
-                    .find(|(_, o)| o.name == name)
+                    .find(|(_, o)| o.name == name && self.world.hierarchy_active(o))
                     .map(|(h, _)| Value::Handle(h.bits()))
                     .unwrap_or(Value::Nil);
                 Ok(found)
@@ -134,10 +183,29 @@ impl RuntimeState {
             }
             Op::GetPosition => {
                 let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let pos = self
+                    .world
+                    .world_position(h)
+                    .ok_or_else(|| "object has no transform".to_owned())?;
+                Ok(Value::Vec3(pos.to_array()))
+            }
+            Op::SetPosition => {
+                let handle = self.arg_handle(args, 0)?;
+                let v = self.arg_vec3(args, 1)?;
+                let h = self.object(handle)?;
+                if self.world.set_world_position(h, v) {
+                    Ok(Value::Nil)
+                } else {
+                    Err("object has no transform".to_owned())
+                }
+            }
+            Op::GetLocalPosition => {
+                let handle = self.arg_handle(args, 0)?;
                 let t = self.transform_mut(handle)?;
                 Ok(Value::Vec3(t.position.to_array()))
             }
-            Op::SetPosition => {
+            Op::SetLocalPosition => {
                 let handle = self.arg_handle(args, 0)?;
                 let v = self.arg_vec3(args, 1)?;
                 self.transform_mut(handle)?.position = v;
@@ -145,10 +213,35 @@ impl RuntimeState {
             }
             Op::GetRotationEuler => {
                 let handle = self.arg_handle(args, 0)?;
-                let t = self.transform_mut(handle)?;
+                let h = self.object(handle)?;
+                let rot = self
+                    .world
+                    .world_rotation(h)
+                    .ok_or_else(|| "object has no transform".to_owned())?;
+                let t = Transform {
+                    rotation: rot,
+                    ..Transform::default()
+                };
                 Ok(Value::Vec3(t.euler_degrees().to_array()))
             }
             Op::SetRotationEuler => {
+                let handle = self.arg_handle(args, 0)?;
+                let v = self.arg_vec3(args, 1)?;
+                let h = self.object(handle)?;
+                let mut t = Transform::default();
+                t.set_euler_degrees(v);
+                if self.world.set_world_rotation(h, t.rotation) {
+                    Ok(Value::Nil)
+                } else {
+                    Err("object has no transform".to_owned())
+                }
+            }
+            Op::GetLocalRotationEuler => {
+                let handle = self.arg_handle(args, 0)?;
+                let t = self.transform_mut(handle)?;
+                Ok(Value::Vec3(t.euler_degrees().to_array()))
+            }
+            Op::SetLocalRotationEuler => {
                 let handle = self.arg_handle(args, 0)?;
                 let v = self.arg_vec3(args, 1)?;
                 self.transform_mut(handle)?.set_euler_degrees(v);
@@ -168,7 +261,16 @@ impl RuntimeState {
             Op::Translate => {
                 let handle = self.arg_handle(args, 0)?;
                 let delta = self.arg_vec3(args, 1)?;
-                self.transform_mut(handle)?.position += delta;
+                let h = self.object(handle)?;
+                let rot = self
+                    .world
+                    .world_rotation(h)
+                    .ok_or_else(|| "object has no transform".to_owned())?;
+                let world = self
+                    .world
+                    .world_position(h)
+                    .ok_or_else(|| "object has no transform".to_owned())?;
+                self.world.set_world_position(h, world + rot * delta);
                 Ok(Value::Nil)
             }
             Op::Rotate => {
@@ -244,6 +346,163 @@ impl RuntimeState {
                     .ok_or_else(|| "Instantiate failed".to_owned())?;
                 Ok(Value::Handle(clone.bits()))
             }
+            Op::CreateGameObject => {
+                let name = args.first().and_then(Value::as_str).unwrap_or("GameObject");
+                let parent = self.opt_parent(args, 1)?;
+                let handle = self.world.create_object(name, parent);
+                Ok(Value::Handle(handle.bits()))
+            }
+            Op::CreatePrimitive => {
+                let kind = args.first().and_then(Value::as_str).unwrap_or("Cube");
+                let mesh_kind = match kind {
+                    "Cube" => MeshKind::Cube,
+                    "Sphere" => MeshKind::Sphere,
+                    "Plane" => MeshKind::Plane,
+                    other => return Err(format!("CreatePrimitive: unknown primitive {other}")),
+                };
+                let parent = self.opt_parent(args, 1)?;
+                let handle = self.world.create_object(kind, parent);
+                self.world.add_component(
+                    handle,
+                    MeshRenderer {
+                        mesh: MeshSource::Primitive(mesh_kind),
+                        material: Default::default(),
+                    },
+                );
+                match mesh_kind {
+                    MeshKind::Cube => {
+                        self.world.add_component(handle, BoxCollider::default());
+                    }
+                    MeshKind::Sphere => {
+                        self.world.add_component(handle, SphereCollider::default());
+                    }
+                    MeshKind::Plane => {}
+                }
+                Ok(Value::Handle(handle.bits()))
+            }
+            Op::SetActive => {
+                let handle = self.arg_handle(args, 0)?;
+                let active = self.arg_bool(args, 1, true)?;
+                let h = self.object(handle)?;
+                if let Some(obj) = self.world.object_mut(h) {
+                    obj.active = active;
+                }
+                // keep the transform revision in step: activation changes visibility
+                self.world.note_hierarchy_change();
+                Ok(Value::Nil)
+            }
+            Op::GetActiveSelf => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let active = self.world.object(h).map(|o| o.active).unwrap_or(false);
+                Ok(Value::Bool(active))
+            }
+            Op::GetActiveInHierarchy => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let active = self
+                    .world
+                    .object(h)
+                    .is_some_and(|o| self.world.hierarchy_active(o));
+                Ok(Value::Bool(active))
+            }
+            Op::SetParent => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let parent = match args.get(1) {
+                    Some(Value::Nil) | None => None,
+                    Some(other) => Some(
+                        self.object(
+                            other
+                                .as_handle()
+                                .ok_or_else(|| "SetParent: expected parent handle".to_owned())?,
+                        )?,
+                    ),
+                };
+                let stays = self.arg_bool(args, 2, true)?;
+                if !self.world.set_parent(h, parent, stays) {
+                    return Err("SetParent: invalid parent".to_owned());
+                }
+                Ok(Value::Nil)
+            }
+            Op::GetParent => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let parent = self.world.object(h).and_then(|o| o.parent);
+                Ok(parent
+                    .map(|p| Value::Handle(p.bits()))
+                    .unwrap_or(Value::Nil))
+            }
+            Op::GetChildCount => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                Ok(Value::Num(self.world.child_count(h) as f64))
+            }
+            Op::GetChild => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let index = args.get(1).and_then(Value::as_f64).unwrap_or(0.0).max(0.0) as usize;
+                Ok(self
+                    .world
+                    .child_at(h, index)
+                    .map(|c| Value::Handle(c.bits()))
+                    .unwrap_or(Value::Nil))
+            }
+            Op::FindChild => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let name = args
+                    .get(1)
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "FindChild: expected name".to_owned())?;
+                Ok(self
+                    .world
+                    .find_child(h, name)
+                    .map(|c| Value::Handle(c.bits()))
+                    .unwrap_or(Value::Nil))
+            }
+            Op::GetRoot => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                Ok(Value::Handle(self.world.root(h).bits()))
+            }
+            Op::GetForward => self.direction_op(args, Vec3::Z),
+            Op::GetRight => self.direction_op(args, Vec3::X),
+            Op::GetUp => self.direction_op(args, Vec3::Y),
+            Op::TransformPoint => {
+                let handle = self.arg_handle(args, 0)?;
+                let point = self.arg_vec3(args, 1)?;
+                let h = self.object(handle)?;
+                let m = self.world.world_matrix(h);
+                Ok(Value::Vec3(m.transform_point3(point).to_array()))
+            }
+            Op::InverseTransformPoint => {
+                let handle = self.arg_handle(args, 0)?;
+                let point = self.arg_vec3(args, 1)?;
+                let h = self.object(handle)?;
+                let m = self.world.world_matrix(h).inverse();
+                Ok(Value::Vec3(m.transform_point3(point).to_array()))
+            }
+            Op::AddComponent => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let kind = self.arg_str(args, 1)?;
+                let added = self.add_component(h, &kind)?;
+                Ok(Value::Bool(added))
+            }
+            Op::RemoveComponent => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let kind = self.arg_str(args, 1)?;
+                let removed = self.remove_component(h, &kind)?;
+                Ok(Value::Bool(removed))
+            }
+            Op::HasComponent => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let kind = self.arg_str(args, 1)?;
+                Ok(Value::Bool(self.has_component(h, &kind)?))
+            }
             Op::AudioStop => {
                 let handle = self.arg_handle(args, 0)?;
                 let _ = self.object(handle)?;
@@ -255,6 +514,115 @@ impl RuntimeState {
                 Ok(Value::Nil)
             }
         }
+    }
+
+    fn direction_op(&self, args: &[Value], local: Vec3) -> Result<Value, String> {
+        let handle = self.arg_handle(args, 0)?;
+        let h = self.object(handle)?;
+        let rot = self
+            .world
+            .world_rotation(h)
+            .ok_or_else(|| "object has no transform".to_owned())?;
+        Ok(Value::Vec3((rot * local).to_array()))
+    }
+
+    fn opt_parent(
+        &self,
+        args: &[Value],
+        index: usize,
+    ) -> Result<Option<Handle<WorldObject>>, String> {
+        match args.get(index) {
+            Some(Value::Nil) | None => Ok(None),
+            Some(other) => {
+                let handle = other
+                    .as_handle()
+                    .ok_or_else(|| "expected parent handle".to_owned())?;
+                Ok(Some(self.object(handle)?))
+            }
+        }
+    }
+
+    fn arg_bool(&self, args: &[Value], index: usize, default: bool) -> Result<bool, String> {
+        match args.get(index) {
+            None | Some(Value::Nil) => Ok(default),
+            Some(Value::Bool(b)) => Ok(*b),
+            Some(other) => other
+                .as_f64()
+                .map(|n| n != 0.0)
+                .ok_or_else(|| "expected bool".to_owned()),
+        }
+    }
+
+    fn arg_str(&self, args: &[Value], index: usize) -> Result<String, String> {
+        args.get(index)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| "expected string".to_owned())
+    }
+
+    fn add_component(&mut self, handle: Handle<WorldObject>, kind: &str) -> Result<bool, String> {
+        Ok(match kind {
+            "MeshRenderer" => self.world.add_component(handle, MeshRenderer::default()),
+            "Camera" => self.world.add_component(handle, Camera::default()),
+            "Light" => self.world.add_component(handle, Light::default()),
+            "Rigidbody" => self.world.add_component(handle, Rigidbody::default()),
+            "BoxCollider" => self.world.add_component(handle, BoxCollider::default()),
+            "SphereCollider" => self.world.add_component(handle, SphereCollider::default()),
+            "AudioSource" => self.world.add_component(handle, AudioSource::default()),
+            "AudioListener" => self.world.add_component(handle, AudioListener),
+            "SpriteRenderer" => self.world.add_component(handle, SpriteRenderer::default()),
+            "Transform" | "Script" => false,
+            other => return Err(format!("unknown component {other}")),
+        })
+    }
+
+    fn remove_component(
+        &mut self,
+        handle: Handle<WorldObject>,
+        kind: &str,
+    ) -> Result<bool, String> {
+        Ok(match kind {
+            "MeshRenderer" => self
+                .world
+                .remove_component::<MeshRenderer>(handle)
+                .is_some(),
+            "Camera" => self.world.remove_component::<Camera>(handle).is_some(),
+            "Light" => self.world.remove_component::<Light>(handle).is_some(),
+            "Rigidbody" => self.world.remove_component::<Rigidbody>(handle).is_some(),
+            "BoxCollider" => self.world.remove_component::<BoxCollider>(handle).is_some(),
+            "SphereCollider" => self
+                .world
+                .remove_component::<SphereCollider>(handle)
+                .is_some(),
+            "AudioSource" => self.world.remove_component::<AudioSource>(handle).is_some(),
+            "AudioListener" => self
+                .world
+                .remove_component::<AudioListener>(handle)
+                .is_some(),
+            "SpriteRenderer" => self
+                .world
+                .remove_component::<SpriteRenderer>(handle)
+                .is_some(),
+            "Transform" => false,
+            other => return Err(format!("unknown component {other}")),
+        })
+    }
+
+    fn has_component(&self, handle: Handle<WorldObject>, kind: &str) -> Result<bool, String> {
+        Ok(match kind {
+            "Transform" => self.world.has::<Transform>(handle),
+            "MeshRenderer" => self.world.has::<MeshRenderer>(handle),
+            "Camera" => self.world.has::<Camera>(handle),
+            "Light" => self.world.has::<Light>(handle),
+            "Rigidbody" => self.world.has::<Rigidbody>(handle),
+            "BoxCollider" => self.world.has::<BoxCollider>(handle),
+            "SphereCollider" => self.world.has::<SphereCollider>(handle),
+            "AudioSource" => self.world.has::<AudioSource>(handle),
+            "AudioListener" => self.world.has::<AudioListener>(handle),
+            "SpriteRenderer" => self.world.has::<SpriteRenderer>(handle),
+            "Script" => false,
+            other => return Err(format!("unknown component {other}")),
+        })
     }
 
     fn arg_handle(&self, args: &[Value], index: usize) -> Result<u64, String> {

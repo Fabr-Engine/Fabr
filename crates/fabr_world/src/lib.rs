@@ -4,7 +4,7 @@ use std::any::{Any, TypeId};
 use std::collections::HashMap;
 
 use fabr_core::{Handle, Slab};
-use fabr_math::Mat4;
+use fabr_math::{Mat4, Quat, Vec3};
 use fabr_scene::{
     AudioListener, AudioSource, BoxCollider, Camera, Component as SceneComponent, Light,
     MeshRenderer, ObjectId, Rigidbody, Scene, SphereCollider, SpriteRenderer, Transform,
@@ -178,6 +178,13 @@ impl World {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Call after mutating hierarchy state outside `get_mut` (activation flags) so render
+    /// caches and the player's render list invalidate.
+    pub fn note_hierarchy_change(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.transform_revision = self.transform_revision.wrapping_add(1);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -523,7 +530,7 @@ impl World {
         }
     }
 
-    fn hierarchy_active(&self, obj: &WorldObject) -> bool {
+    pub fn hierarchy_active(&self, obj: &WorldObject) -> bool {
         if !obj.active {
             return false;
         }
@@ -543,6 +550,199 @@ impl World {
             }
         }
         true
+    }
+
+    /// Unity: `Transform.childCount`.
+    pub fn child_count(&self, handle: Handle<WorldObject>) -> usize {
+        self.objects
+            .iter()
+            .filter(|(_, o)| o.parent == Some(handle))
+            .count()
+    }
+
+    /// Unity: `Transform.GetChild(index)`.
+    pub fn child_at(
+        &self,
+        handle: Handle<WorldObject>,
+        index: usize,
+    ) -> Option<Handle<WorldObject>> {
+        self.objects
+            .iter()
+            .filter(|(_, o)| o.parent == Some(handle))
+            .nth(index)
+            .map(|(h, _)| h)
+    }
+
+    /// Unity: `Transform.Find(name)` (direct children only).
+    pub fn find_child(
+        &self,
+        handle: Handle<WorldObject>,
+        name: &str,
+    ) -> Option<Handle<WorldObject>> {
+        self.objects
+            .iter()
+            .find(|(_, o)| o.parent == Some(handle) && o.name == name)
+            .map(|(h, _)| h)
+    }
+
+    /// Unity: `Transform.root`.
+    pub fn root(&self, handle: Handle<WorldObject>) -> Handle<WorldObject> {
+        let mut cursor = handle;
+        let mut depth = 0;
+        while let Some(parent) = self.objects.get(cursor).and_then(|o| o.parent) {
+            cursor = parent;
+            depth += 1;
+            if depth > 256 {
+                break;
+            }
+        }
+        cursor
+    }
+
+    pub fn is_descendant_of(
+        &self,
+        handle: Handle<WorldObject>,
+        ancestor: Handle<WorldObject>,
+    ) -> bool {
+        let mut cursor = self.objects.get(handle).and_then(|o| o.parent);
+        let mut depth = 0;
+        while let Some(current) = cursor {
+            if current == ancestor {
+                return true;
+            }
+            cursor = self.objects.get(current).and_then(|o| o.parent);
+            depth += 1;
+            if depth > 256 {
+                break;
+            }
+        }
+        false
+    }
+
+    /// Unity: `Transform.SetParent(parent, worldPositionStays)`. Rejects cycles and missing
+    /// parents; keeps the world position and rotation when `world_position_stays` is set.
+    pub fn set_parent(
+        &mut self,
+        handle: Handle<WorldObject>,
+        parent: Option<Handle<WorldObject>>,
+        world_position_stays: bool,
+    ) -> bool {
+        if !self.objects.contains(handle) {
+            return false;
+        }
+        if let Some(parent) = parent
+            && (!self.objects.contains(parent)
+                || parent == handle
+                || self.is_descendant_of(parent, handle))
+        {
+            return false;
+        }
+        if self.objects.get(handle).and_then(|o| o.parent) == parent {
+            return true;
+        }
+        let keep_pos = self.world_position(handle);
+        let keep_rot = self.world_rotation(handle);
+        if let Some(obj) = self.objects.get_mut(handle) {
+            obj.parent = parent;
+        }
+        if world_position_stays {
+            if let Some(pos) = keep_pos {
+                self.set_world_position(handle, pos);
+            }
+            if let Some(rot) = keep_rot {
+                self.set_world_rotation(handle, rot);
+            }
+        }
+        self.revision = self.revision.wrapping_add(1);
+        self.transform_revision = self.transform_revision.wrapping_add(1);
+        true
+    }
+
+    /// Unity: `Transform.position` (world space).
+    pub fn world_position(&self, handle: Handle<WorldObject>) -> Option<Vec3> {
+        self.objects.get(handle)?;
+        Some(self.world_matrix(handle).transform_point3(Vec3::ZERO))
+    }
+
+    /// Sets the world position by converting into the parent's local space.
+    pub fn set_world_position(&mut self, handle: Handle<WorldObject>, world: Vec3) -> bool {
+        let Some(obj) = self.objects.get(handle) else {
+            return false;
+        };
+        let local = match obj.parent {
+            Some(parent) => self.world_matrix(parent).inverse().transform_point3(world),
+            None => world,
+        };
+        let Some(transform) = self.get_mut::<Transform>(handle) else {
+            return false;
+        };
+        transform.position = local;
+        true
+    }
+
+    /// Unity: `Transform.rotation` (world space, composition of local rotations).
+    pub fn world_rotation(&self, handle: Handle<WorldObject>) -> Option<Quat> {
+        self.objects.get(handle)?;
+        let mut chain = Vec::new();
+        let mut cursor = Some(handle);
+        while let Some(current) = cursor {
+            let Some(obj) = self.objects.get(current) else {
+                break;
+            };
+            chain.push(
+                self.get::<Transform>(current)
+                    .map(|t| t.rotation)
+                    .unwrap_or(Quat::IDENTITY),
+            );
+            cursor = obj.parent;
+            if chain.len() > 256 {
+                break;
+            }
+        }
+        let mut rotation = Quat::IDENTITY;
+        for local in chain.iter().rev() {
+            rotation *= *local;
+        }
+        Some(rotation)
+    }
+
+    /// Sets the world rotation by converting into the parent's local rotation.
+    pub fn set_world_rotation(&mut self, handle: Handle<WorldObject>, world: Quat) -> bool {
+        let Some(obj) = self.objects.get(handle) else {
+            return false;
+        };
+        let parent_rotation = obj
+            .parent
+            .and_then(|parent| self.world_rotation(parent))
+            .unwrap_or(Quat::IDENTITY);
+        let local = parent_rotation.inverse() * world;
+        let Some(transform) = self.get_mut::<Transform>(handle) else {
+            return false;
+        };
+        transform.rotation = local.normalize();
+        true
+    }
+
+    /// Product of local scales down the hierarchy (approximation for non-uniform parents).
+    pub fn world_scale(&self, handle: Handle<WorldObject>) -> Option<Vec3> {
+        self.objects.get(handle)?;
+        let mut scale = Vec3::ONE;
+        let mut cursor = Some(handle);
+        let mut depth = 0;
+        while let Some(current) = cursor {
+            let Some(obj) = self.objects.get(current) else {
+                break;
+            };
+            if let Some(t) = self.get::<Transform>(current) {
+                scale *= t.scale;
+            }
+            cursor = obj.parent;
+            depth += 1;
+            if depth > 256 {
+                break;
+            }
+        }
+        Some(scale)
     }
 
     pub fn snapshot(&self) -> World {

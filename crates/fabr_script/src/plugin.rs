@@ -2,7 +2,7 @@
 
 use std::ffi::c_void;
 
-use fabr_math::Vec3;
+use fabr_math::{Quat, Vec3};
 
 use crate::runtime::Op;
 use crate::value::Value;
@@ -164,6 +164,139 @@ impl<'a> Context<'a> {
         }
     }
 
+    /// Unity: `new GameObject(name)`.
+    pub fn create_gameobject(&self, name: &str) -> Option<u64> {
+        match self.call(
+            Op::CreateGameObject,
+            &[Value::Str(name.to_owned()), Value::Nil],
+        ) {
+            Ok(Value::Handle(h)) => Some(h),
+            _ => None,
+        }
+    }
+
+    /// Unity: `GameObject.CreatePrimitive(kind)` ("Cube", "Sphere", "Plane").
+    pub fn create_primitive(&self, kind: &str) -> Option<u64> {
+        match self.call(
+            Op::CreatePrimitive,
+            &[Value::Str(kind.to_owned()), Value::Nil],
+        ) {
+            Ok(Value::Handle(h)) => Some(h),
+            _ => None,
+        }
+    }
+
+    /// Unity: `GameObject.SetActive`.
+    pub fn set_active(&self, handle: u64, active: bool) {
+        let _ = self.call(Op::SetActive, &[Value::Handle(handle), Value::Bool(active)]);
+    }
+
+    /// Unity: `GameObject.activeSelf`.
+    pub fn active_self(&self, handle: u64) -> bool {
+        matches!(
+            self.call(Op::GetActiveSelf, &[Value::Handle(handle)]),
+            Ok(Value::Bool(true))
+        )
+    }
+
+    /// Unity: `GameObject.activeInHierarchy`.
+    pub fn active_in_hierarchy(&self, handle: u64) -> bool {
+        matches!(
+            self.call(Op::GetActiveInHierarchy, &[Value::Handle(handle)]),
+            Ok(Value::Bool(true))
+        )
+    }
+
+    /// Unity: `Transform.SetParent(parent, worldPositionStays)`.
+    pub fn set_parent(&self, handle: u64, parent: Option<u64>, world_position_stays: bool) {
+        let parent = parent.map(Value::Handle).unwrap_or(Value::Nil);
+        let _ = self.call(
+            Op::SetParent,
+            &[
+                Value::Handle(handle),
+                parent,
+                Value::Bool(world_position_stays),
+            ],
+        );
+    }
+
+    /// Unity: `Transform.parent`.
+    pub fn parent(&self, handle: u64) -> Option<u64> {
+        match self.call(Op::GetParent, &[Value::Handle(handle)]) {
+            Ok(Value::Handle(h)) => Some(h),
+            _ => None,
+        }
+    }
+
+    /// Unity: `Transform.childCount`.
+    pub fn child_count(&self, handle: u64) -> usize {
+        match self.call(Op::GetChildCount, &[Value::Handle(handle)]) {
+            Ok(Value::Num(n)) => n as usize,
+            _ => 0,
+        }
+    }
+
+    /// Unity: `Transform.GetChild`.
+    pub fn child(&self, handle: u64, index: usize) -> Option<u64> {
+        match self.call(
+            Op::GetChild,
+            &[Value::Handle(handle), Value::Num(index as f64)],
+        ) {
+            Ok(Value::Handle(h)) => Some(h),
+            _ => None,
+        }
+    }
+
+    /// Unity: `Transform.Find` (direct child by name).
+    pub fn find_child(&self, handle: u64, name: &str) -> Option<u64> {
+        match self.call(
+            Op::FindChild,
+            &[Value::Handle(handle), Value::Str(name.to_owned())],
+        ) {
+            Ok(Value::Handle(h)) => Some(h),
+            _ => None,
+        }
+    }
+
+    /// Unity: `Transform.root`.
+    pub fn root(&self, handle: u64) -> Option<u64> {
+        match self.call(Op::GetRoot, &[Value::Handle(handle)]) {
+            Ok(Value::Handle(h)) => Some(h),
+            _ => None,
+        }
+    }
+
+    /// Unity: `GameObject.AddComponent<T>()` by component name (`"Rigidbody"`, ...).
+    pub fn add_component(&self, handle: u64, kind: &str) -> bool {
+        matches!(
+            self.call(
+                Op::AddComponent,
+                &[Value::Handle(handle), Value::Str(kind.to_owned())]
+            ),
+            Ok(Value::Bool(true))
+        )
+    }
+
+    pub fn remove_component(&self, handle: u64, kind: &str) -> bool {
+        matches!(
+            self.call(
+                Op::RemoveComponent,
+                &[Value::Handle(handle), Value::Str(kind.to_owned())]
+            ),
+            Ok(Value::Bool(true))
+        )
+    }
+
+    pub fn has_component(&self, handle: u64, kind: &str) -> bool {
+        matches!(
+            self.call(
+                Op::HasComponent,
+                &[Value::Handle(handle), Value::Str(kind.to_owned())]
+            ),
+            Ok(Value::Bool(true))
+        )
+    }
+
     /// Own transform (`transform` in Unity).
     pub fn transform(&self) -> TransformAccess<'_, 'a> {
         TransformAccess {
@@ -317,6 +450,94 @@ impl TransformAccess<'_, '_> {
         let _ = self
             .ctx
             .call(Op::SetScale, &[Value::Handle(self.handle), vec3(scale)]);
+    }
+
+    /// Unity: `Transform.localPosition`.
+    pub fn local_position(&self) -> Vec3 {
+        match self
+            .ctx
+            .call(Op::GetLocalPosition, &[Value::Handle(self.handle)])
+        {
+            Ok(Value::Vec3(v)) => Vec3::from_array(v),
+            _ => Vec3::ZERO,
+        }
+    }
+
+    pub fn set_local_position(&self, position: Vec3) {
+        let _ = self.ctx.call(
+            Op::SetLocalPosition,
+            &[Value::Handle(self.handle), vec3(position)],
+        );
+    }
+
+    /// Unity: `Transform.localRotation` as Euler degrees.
+    pub fn local_euler(&self) -> Vec3 {
+        match self
+            .ctx
+            .call(Op::GetLocalRotationEuler, &[Value::Handle(self.handle)])
+        {
+            Ok(Value::Vec3(v)) => Vec3::from_array(v),
+            _ => Vec3::ZERO,
+        }
+    }
+
+    pub fn set_local_euler(&self, euler: Vec3) {
+        let _ = self.ctx.call(
+            Op::SetLocalRotationEuler,
+            &[Value::Handle(self.handle), vec3(euler)],
+        );
+    }
+
+    /// World-space rotation as a quaternion (built from `Transform.rotation` euler degrees).
+    pub fn world_rotation(&self) -> Quat {
+        let e = self.rotation_euler();
+        Quat::from_euler(
+            fabr_math::EulerRot::YXZ,
+            e.y.to_radians(),
+            e.x.to_radians(),
+            e.z.to_radians(),
+        )
+    }
+
+    pub fn forward(&self) -> Vec3 {
+        match self.ctx.call(Op::GetForward, &[Value::Handle(self.handle)]) {
+            Ok(Value::Vec3(v)) => Vec3::from_array(v),
+            _ => Vec3::Z,
+        }
+    }
+
+    pub fn right(&self) -> Vec3 {
+        match self.ctx.call(Op::GetRight, &[Value::Handle(self.handle)]) {
+            Ok(Value::Vec3(v)) => Vec3::from_array(v),
+            _ => Vec3::X,
+        }
+    }
+
+    pub fn up(&self) -> Vec3 {
+        match self.ctx.call(Op::GetUp, &[Value::Handle(self.handle)]) {
+            Ok(Value::Vec3(v)) => Vec3::from_array(v),
+            _ => Vec3::Y,
+        }
+    }
+
+    pub fn transform_point(&self, point: Vec3) -> Vec3 {
+        match self.ctx.call(
+            Op::TransformPoint,
+            &[Value::Handle(self.handle), vec3(point)],
+        ) {
+            Ok(Value::Vec3(v)) => Vec3::from_array(v),
+            _ => point,
+        }
+    }
+
+    pub fn inverse_transform_point(&self, point: Vec3) -> Vec3 {
+        match self.ctx.call(
+            Op::InverseTransformPoint,
+            &[Value::Handle(self.handle), vec3(point)],
+        ) {
+            Ok(Value::Vec3(v)) => Vec3::from_array(v),
+            _ => point,
+        }
     }
 
     pub fn translate(&self, delta: Vec3) {

@@ -35,6 +35,13 @@ namespace Fabr
         public static void LogError(object message) => Log(message);
     }
 
+    public enum PrimitiveType
+    {
+        Sphere,
+        Cube,
+        Plane,
+    }
+
     public class GameObject
     {
         internal ulong handle;
@@ -52,33 +59,129 @@ namespace Fabr
 
         public Transform transform => new Transform(handle);
 
+        public bool activeSelf => Native.Bool1(23, handle);
+
+        public bool activeInHierarchy => Native.Bool1(24, handle);
+
+        public void SetActive(bool value) => Native.VoidBool(22, handle, value);
+
         public static GameObject Find(string name)
         {
             return Native.Find(name, out ulong h) ? new GameObject(h) : null;
         }
 
-        public T GetComponent<T>() where T : class
+        public static GameObject CreatePrimitive(PrimitiveType type)
         {
+            long h = Native.HandleStr(21, type.ToString(), 0, false);
+            return h < 0 ? null : new GameObject((ulong)h);
+        }
+
+        public bool AddComponent(string kind) => Native.Bool2Str(40, handle, kind);
+
+        public bool RemoveComponent(string kind) => Native.Bool2Str(41, handle, kind);
+
+        public bool HasComponent(string kind) => Native.Bool2Str(42, handle, kind);
+
+        public T AddComponent<T>() where T : Component
+        {
+            string kind = typeof(T).Name;
+            if (!AddComponent(kind))
+            {
+                return null;
+            }
+            return Component.Create<T>(handle);
+        }
+
+        public T GetComponent<T>() where T : Component
+        {
+            string kind = typeof(T).Name;
+            if (!HasComponent(kind))
+            {
+                return null;
+            }
             if (typeof(T) == typeof(AudioSource))
             {
                 return (T)(object)new AudioSource(handle);
+            }
+            if (typeof(T) == typeof(Rigidbody))
+            {
+                return (T)(object)new Rigidbody(handle);
+            }
+            if (typeof(T) == typeof(BoxCollider))
+            {
+                return (T)(object)new BoxCollider(handle);
+            }
+            if (typeof(T) == typeof(SphereCollider))
+            {
+                return (T)(object)new SphereCollider(handle);
             }
             return null;
         }
     }
 
-    public class AudioSource
+    public class Component
     {
         internal ulong handle;
 
-        internal AudioSource(ulong handle)
+        internal Component(ulong handle)
         {
             this.handle = handle;
         }
 
+        public GameObject gameObject => new GameObject(handle);
+
+        public Transform transform => new Transform(handle);
+
+        public string name
+        {
+            get => Native.GetName(handle);
+            set => Native.SetName(handle, value);
+        }
+
+        internal static T Create<T>(ulong handle) where T : Component
+        {
+            if (typeof(T) == typeof(AudioSource))
+            {
+                return (T)(object)new AudioSource(handle);
+            }
+            if (typeof(T) == typeof(Rigidbody))
+            {
+                return (T)(object)new Rigidbody(handle);
+            }
+            if (typeof(T) == typeof(BoxCollider))
+            {
+                return (T)(object)new BoxCollider(handle);
+            }
+            if (typeof(T) == typeof(SphereCollider))
+            {
+                return (T)(object)new SphereCollider(handle);
+            }
+            return null;
+        }
+    }
+
+    public class AudioSource : Component
+    {
+        internal AudioSource(ulong handle) : base(handle) { }
+
         public void Play() => Native.Audio(17, handle);
 
         public void Stop() => Native.Audio(18, handle);
+    }
+
+    public class Rigidbody : Component
+    {
+        internal Rigidbody(ulong handle) : base(handle) { }
+    }
+
+    public class BoxCollider : Component
+    {
+        internal BoxCollider(ulong handle) : base(handle) { }
+    }
+
+    public class SphereCollider : Component
+    {
+        internal SphereCollider(ulong handle) : base(handle) { }
     }
 
     public class Transform
@@ -90,6 +193,12 @@ namespace Fabr
             this.handle = handle;
         }
 
+        public string name
+        {
+            get => Native.GetName(handle);
+            set => Native.SetName(handle, value);
+        }
+
         public Vector3 position
         {
             get => Native.GetVec(5, handle);
@@ -98,8 +207,8 @@ namespace Fabr
 
         public Vector3 localPosition
         {
-            get => Native.GetVec(5, handle);
-            set => Native.SetVec(6, handle, value);
+            get => Native.GetVec(31, handle);
+            set => Native.SetVec(32, handle, value);
         }
 
         public Vector3 rotation
@@ -114,11 +223,71 @@ namespace Fabr
             set => Native.SetVec(8, handle, value);
         }
 
+        public Vector3 localRotation
+        {
+            get => Native.GetVec(33, handle);
+            set => Native.SetVec(34, handle, value);
+        }
+
+        public Vector3 localEulerAngles
+        {
+            get => Native.GetVec(33, handle);
+            set => Native.SetVec(34, handle, value);
+        }
+
         public Vector3 localScale
         {
             get => Native.GetVec(9, handle);
             set => Native.SetVec(10, handle, value);
         }
+
+        public Vector3 forward => Native.GetVec(35, handle);
+
+        public Vector3 right => Native.GetVec(36, handle);
+
+        public Vector3 up => Native.GetVec(37, handle);
+
+        public Transform parent
+        {
+            get
+            {
+                long p = Native.Handle1(26, handle);
+                return p < 0 ? null : new Transform((ulong)p);
+            }
+            set => Native.Parent(25, handle, value, true);
+        }
+
+        public Transform root
+        {
+            get
+            {
+                long r = Native.Handle1(30, handle);
+                return r < 0 ? null : new Transform((ulong)r);
+            }
+        }
+
+        public int childCount => (int)Native.Number1(27, handle);
+
+        public Transform GetChild(int index)
+        {
+            long c = Native.HandleNum(28, handle, index);
+            return c < 0 ? null : new Transform((ulong)c);
+        }
+
+        public Transform Find(string name)
+        {
+            long h = Native.HandleStr(29, name, handle, true);
+            return h < 0 ? null : new Transform((ulong)h);
+        }
+
+        public void SetParent(Transform parent) => SetParent(parent, true);
+
+        public void SetParent(Transform parent, bool worldPositionStays) =>
+            Native.Parent(25, handle, parent, worldPositionStays);
+
+        public Vector3 TransformPoint(Vector3 p) => Native.VecPoint(38, handle, p);
+
+        public Vector3 InverseTransformPoint(Vector3 p) => Native.VecPoint(39, handle, p);
 
         public void Translate(float x, float y, float z) => Native.SetVec(11, handle, new Vector3(x, y, z));
 
@@ -156,8 +325,11 @@ namespace Fabr
             {
                 return null;
             }
-            ulong h = Native.Instantiate(original.handle);
-            return h == 0 ? null : new GameObject(h);
+            if (!Native.Instantiate(original.handle, out ulong h))
+            {
+                return null;
+            }
+            return new GameObject(h);
         }
 
         public static GameObject Instantiate(GameObject original, Vector3 position, Vector3 rotation)
@@ -351,15 +523,117 @@ namespace Fabr
             return r.kind == 4;
         }
 
-        internal static ulong Instantiate(ulong h)
+        internal static bool Instantiate(ulong h, out ulong handle)
         {
             FabrVal r = Invoke(19, new[] { new FabrVal { kind = 4, num = h } });
-            return r.kind == 4 ? (ulong)r.num : 0UL;
+            handle = r.kind == 4 ? (ulong)r.num : 0UL;
+            return r.kind == 4;
         }
 
         internal static void Audio(uint op, ulong h)
         {
             Invoke(op, new[] { new FabrVal { kind = 4, num = h } });
+        }
+
+        private static FabrVal Str(ref IntPtr alloc, string s)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(s ?? "");
+            alloc = Marshal.AllocHGlobal(Math.Max(bytes.Length, 1));
+            Marshal.Copy(bytes, 0, alloc, bytes.Length);
+            return StringVal(alloc, bytes.Length);
+        }
+
+        internal static bool Bool1(uint op, ulong h)
+        {
+            FabrVal r = Invoke(op, new[] { new FabrVal { kind = 4, num = h } });
+            return r.kind == 1 && r.num != 0.0;
+        }
+
+        internal static void VoidBool(uint op, ulong h, bool v)
+        {
+            Invoke(op, new[] { new FabrVal { kind = 4, num = h }, new FabrVal { kind = 1, num = v ? 1.0 : 0.0 } });
+        }
+
+        internal static bool Bool2Str(uint op, ulong h, string s)
+        {
+            IntPtr alloc = IntPtr.Zero;
+            try
+            {
+                FabrVal sv = Str(ref alloc, s);
+                FabrVal r = Invoke(op, new[] { new FabrVal { kind = 4, num = h }, sv });
+                return r.kind == 1 && r.num != 0.0;
+            }
+            finally
+            {
+                if (alloc != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(alloc);
+                }
+            }
+        }
+
+        internal static long Handle1(uint op, ulong h)
+        {
+            FabrVal r = Invoke(op, new[] { new FabrVal { kind = 4, num = h } });
+            return r.kind == 4 ? (long)(ulong)r.num : -1L;
+        }
+
+        internal static double Number1(uint op, ulong h)
+        {
+            FabrVal r = Invoke(op, new[] { new FabrVal { kind = 4, num = h } });
+            return r.kind == 2 ? r.num : 0.0;
+        }
+
+        internal static long HandleNum(uint op, ulong h, int n)
+        {
+            FabrVal r = Invoke(op, new[] { new FabrVal { kind = 4, num = h }, new FabrVal { kind = 2, num = n } });
+            return r.kind == 4 ? (long)(ulong)r.num : -1L;
+        }
+
+        internal static long HandleStr(uint op, string s, ulong h, bool hasHandle)
+        {
+            IntPtr alloc = IntPtr.Zero;
+            try
+            {
+                FabrVal sv = Str(ref alloc, s);
+                FabrVal[] args = hasHandle
+                    ? new[] { new FabrVal { kind = 4, num = h }, sv }
+                    : new[] { sv, new FabrVal { kind = 0 } };
+                FabrVal r = Invoke(op, args);
+                return r.kind == 4 ? (long)(ulong)r.num : -1L;
+            }
+            finally
+            {
+                if (alloc != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(alloc);
+                }
+            }
+        }
+
+        internal static void Parent(uint op, ulong h, Transform parent, bool stays)
+        {
+            FabrVal p = parent == null ? new FabrVal { kind = 0 } : new FabrVal { kind = 4, num = parent.handle };
+            Invoke(op, new[]
+            {
+                new FabrVal { kind = 4, num = h },
+                p,
+                new FabrVal { kind = 1, num = stays ? 1.0 : 0.0 },
+            });
+        }
+
+        internal static Vector3 VecPoint(uint op, ulong h, Vector3 v)
+        {
+            if (v == null)
+            {
+                v = new Vector3();
+            }
+            FabrVal r = Invoke(op, new[]
+            {
+                new FabrVal { kind = 4, num = h },
+                new FabrVal { kind = 3, x = v.x, y = v.y, z = v.z },
+            });
+            return r.kind == 3 ? new Vector3((float)r.x, (float)r.y, (float)r.z) : new Vector3();
         }
 
         internal static double GetNumber(uint op)

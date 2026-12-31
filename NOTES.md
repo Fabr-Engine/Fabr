@@ -17,3 +17,23 @@ Real Wayland display, vsync off, MAILBOX, 200 frames (1M) / 300 frames (10k), in
 - DX12/Metal backends and Windows/macOS export verification need toolchains not installed here.
 - C# host tests require `dotnet` (present on this machine); they degrade to a clear error when
   the SDK is absent.
+
+## Step 1 — GameObjects, components, transform hierarchy
+
+- `fabr_world`: `child_count`, `child_at`, `find_child`, `root`, `is_descendant_of`,
+  `set_parent(parent, world_position_stays)`, `world_position` / `set_world_position`,
+  `world_rotation` / `set_world_rotation`, `world_scale`, public `hierarchy_active`,
+  `note_hierarchy_change`; `Transform`/`WorldObject` `get_mut` bumps `transform_revision`.
+- `fabr_script`: ops 20-42 (create object/primitive, SetActive, active flags, SetParent/GetParent,
+  children, root, local/world transforms, forward/right/up, TransformPoint/Inverse, Add/Remove/
+  HasComponent); `FindObject` now skips inactive objects.
+- Lua SDK, C# runtime and Rust `Context`/`TransformAccess` mirror the API. C# handle getters
+  use -1 as the nil sentinel (handle bits 0 is a valid first object).
+- Tests: `runtime_hierarchy_world_space_and_components`, `lua_script_uses_hierarchy_and_components`,
+  `csharp_script_uses_hierarchy` (needs `dotnet`; fails loudly, not skipped silently).
+- Docs: `docs/sdk/gameobjects.md`; `docs/API_COVERAGE.md` updated.
+- Benchmarks re-measured after step: **10k 0.822 ms** (baseline 0.819, +0.4%), **1M 14.61 ms**
+  (baseline 15.29, -4.4%). Within budget.
+- Benchmark fixtures in `/tmp/opencode` were missing after a reboot; regenerated with
+  `target/release/gen` (100x100x100, eye 160/130/210) and `fabr_scene_gen 20x20x25`, cooked
+  with `fabr_build --no-player`, then copied the release `fabr_player`.

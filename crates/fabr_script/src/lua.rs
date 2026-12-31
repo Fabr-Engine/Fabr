@@ -311,11 +311,270 @@ fn build_lua(runtime: &Runtime) -> mlua::Result<Lua> {
         })?,
     )?;
 
+    let rt = runtime.clone();
+    fabr.set(
+        "create_gameobject",
+        lua.create_function(
+            move |_, (name, parent): (String, Option<u64>)| -> mlua::Result<u64> {
+                let parent = match parent {
+                    Some(p) => Value::Handle(p),
+                    None => Value::Nil,
+                };
+                match rt
+                    .execute(Op::CreateGameObject, &[Value::Str(name), parent])
+                    .map_err(rt_err)?
+                {
+                    Value::Handle(h) => Ok(h),
+                    other => Err(rt_err(format!("create_gameobject: unexpected {other:?}"))),
+                }
+            },
+        )?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "create_primitive",
+        lua.create_function(
+            move |_, (kind, parent): (String, Option<u64>)| -> mlua::Result<u64> {
+                let parent = match parent {
+                    Some(p) => Value::Handle(p),
+                    None => Value::Nil,
+                };
+                match rt
+                    .execute(Op::CreatePrimitive, &[Value::Str(kind), parent])
+                    .map_err(rt_err)?
+                {
+                    Value::Handle(h) => Ok(h),
+                    other => Err(rt_err(format!("create_primitive: unexpected {other:?}"))),
+                }
+            },
+        )?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "set_active",
+        lua.create_function(move |_, (h, active): (u64, bool)| -> mlua::Result<()> {
+            rt.execute(Op::SetActive, &[Value::Handle(h), Value::Bool(active)])
+                .map_err(rt_err)?;
+            Ok(())
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "get_active_self",
+        lua.create_function(move |_, h: u64| -> mlua::Result<bool> {
+            bool_ret(&rt, Op::GetActiveSelf, &[Value::Handle(h)])
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "get_active_in_hierarchy",
+        lua.create_function(move |_, h: u64| -> mlua::Result<bool> {
+            bool_ret(&rt, Op::GetActiveInHierarchy, &[Value::Handle(h)])
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "set_parent",
+        lua.create_function(
+            move |_, (h, parent, stays): (u64, Option<u64>, Option<bool>)| -> mlua::Result<()> {
+                let parent = match parent {
+                    Some(p) => Value::Handle(p),
+                    None => Value::Nil,
+                };
+                rt.execute(
+                    Op::SetParent,
+                    &[Value::Handle(h), parent, Value::Bool(stays.unwrap_or(true))],
+                )
+                .map_err(rt_err)?;
+                Ok(())
+            },
+        )?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "get_parent",
+        lua.create_function(move |_, h: u64| -> mlua::Result<Option<u64>> {
+            opt_handle(&rt, Op::GetParent, &[Value::Handle(h)])
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "get_child_count",
+        lua.create_function(move |_, h: u64| -> mlua::Result<u32> {
+            match rt
+                .execute(Op::GetChildCount, &[Value::Handle(h)])
+                .map_err(rt_err)?
+            {
+                Value::Num(n) => Ok(n as u32),
+                other => Err(rt_err(format!("get_child_count: unexpected {other:?}"))),
+            }
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "get_child",
+        lua.create_function(move |_, (h, i): (u64, u32)| -> mlua::Result<Option<u64>> {
+            opt_handle(
+                &rt,
+                Op::GetChild,
+                &[Value::Handle(h), Value::Num(f64::from(i))],
+            )
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "find_child",
+        lua.create_function(
+            move |_, (h, name): (u64, String)| -> mlua::Result<Option<u64>> {
+                opt_handle(&rt, Op::FindChild, &[Value::Handle(h), Value::Str(name)])
+            },
+        )?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "get_root",
+        lua.create_function(move |_, h: u64| -> mlua::Result<u64> {
+            match rt
+                .execute(Op::GetRoot, &[Value::Handle(h)])
+                .map_err(rt_err)?
+            {
+                Value::Handle(r) => Ok(r),
+                other => Err(rt_err(format!("get_root: unexpected {other:?}"))),
+            }
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "get_local_position",
+        lua.create_function(move |_, h: u64| -> mlua::Result<(f64, f64, f64)> {
+            vec3_ret(&rt, Op::GetLocalPosition, h)
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "set_local_position",
+        lua.create_function(
+            move |_, (h, x, y, z): (u64, f64, f64, f64)| -> mlua::Result<()> {
+                vec3_call(&rt, Op::SetLocalPosition, h, x, y, z)
+            },
+        )?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "get_local_rotation",
+        lua.create_function(move |_, h: u64| -> mlua::Result<(f64, f64, f64)> {
+            vec3_ret(&rt, Op::GetLocalRotationEuler, h)
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "set_local_rotation",
+        lua.create_function(
+            move |_, (h, x, y, z): (u64, f64, f64, f64)| -> mlua::Result<()> {
+                vec3_call(&rt, Op::SetLocalRotationEuler, h, x, y, z)
+            },
+        )?,
+    )?;
+    for (name, op) in [
+        ("get_forward", Op::GetForward),
+        ("get_right", Op::GetRight),
+        ("get_up", Op::GetUp),
+    ] {
+        let rt = runtime.clone();
+        fabr.set(
+            name,
+            lua.create_function(move |_, h: u64| -> mlua::Result<(f64, f64, f64)> {
+                vec3_ret(&rt, op, h)
+            })?,
+        )?;
+    }
+    let rt = runtime.clone();
+    fabr.set(
+        "transform_point",
+        lua.create_function(
+            move |_, (h, x, y, z): (u64, f64, f64, f64)| -> mlua::Result<(f64, f64, f64)> {
+                vec3_point(&rt, Op::TransformPoint, h, x, y, z)
+            },
+        )?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "inverse_transform_point",
+        lua.create_function(
+            move |_, (h, x, y, z): (u64, f64, f64, f64)| -> mlua::Result<(f64, f64, f64)> {
+                vec3_point(&rt, Op::InverseTransformPoint, h, x, y, z)
+            },
+        )?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "add_component",
+        lua.create_function(move |_, (h, kind): (u64, String)| -> mlua::Result<bool> {
+            bool_ret(&rt, Op::AddComponent, &[Value::Handle(h), Value::Str(kind)])
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "remove_component",
+        lua.create_function(move |_, (h, kind): (u64, String)| -> mlua::Result<bool> {
+            bool_ret(
+                &rt,
+                Op::RemoveComponent,
+                &[Value::Handle(h), Value::Str(kind)],
+            )
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "has_component",
+        lua.create_function(move |_, (h, kind): (u64, String)| -> mlua::Result<bool> {
+            bool_ret(&rt, Op::HasComponent, &[Value::Handle(h), Value::Str(kind)])
+        })?,
+    )?;
+
     lua.globals().set("_fabr", fabr)?;
     lua.load(include_str!("lua_sdk.lua"))
         .set_name("fabr_sdk")
         .exec()?;
     Ok(lua)
+}
+
+fn bool_ret(runtime: &Runtime, op: Op, args: &[Value]) -> mlua::Result<bool> {
+    match runtime.execute(op, args).map_err(rt_err)? {
+        Value::Bool(b) => Ok(b),
+        other => Err(rt_err(format!("expected bool, got {other:?}"))),
+    }
+}
+
+fn opt_handle(runtime: &Runtime, op: Op, args: &[Value]) -> mlua::Result<Option<u64>> {
+    match runtime.execute(op, args).map_err(rt_err)? {
+        Value::Handle(h) => Ok(Some(h)),
+        Value::Nil => Ok(None),
+        other => Err(rt_err(format!("expected handle, got {other:?}"))),
+    }
+}
+
+fn vec3_point(
+    runtime: &Runtime,
+    op: Op,
+    handle: u64,
+    x: f64,
+    y: f64,
+    z: f64,
+) -> mlua::Result<(f64, f64, f64)> {
+    match runtime
+        .execute(
+            op,
+            &[
+                Value::Handle(handle),
+                Value::Vec3([x as f32, y as f32, z as f32]),
+            ],
+        )
+        .map_err(rt_err)?
+    {
+        Value::Vec3([x, y, z]) => Ok((f64::from(x), f64::from(y), f64::from(z))),
+        other => Err(rt_err(format!("expected Vec3, got {other:?}"))),
+    }
 }
 
 fn vec3_ret(runtime: &Runtime, op: Op, handle: u64) -> mlua::Result<(f64, f64, f64)> {

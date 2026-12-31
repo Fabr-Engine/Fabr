@@ -437,4 +437,341 @@ mod tests {
         engine.update(0.1);
         let _ = std::fs::remove_file(&path);
     }
+    #[test]
+    fn runtime_hierarchy_world_space_and_components() {
+        let rt = Runtime::new(World::new());
+        let root = rt
+            .execute(
+                Op::CreateGameObject,
+                &[Value::Str("Root".into()), Value::Nil],
+            )
+            .unwrap();
+        let Value::Handle(root_h) = root else {
+            panic!("root handle");
+        };
+        let child = rt
+            .execute(
+                Op::CreateGameObject,
+                &[Value::Str("Child".into()), Value::Handle(root_h)],
+            )
+            .unwrap();
+        let Value::Handle(child_h) = child else {
+            panic!("child handle");
+        };
+        rt.execute(
+            Op::SetLocalPosition,
+            &[Value::Handle(child_h), Value::Vec3([1.0, 2.0, 3.0])],
+        )
+        .unwrap();
+        rt.execute(
+            Op::SetPosition,
+            &[Value::Handle(root_h), Value::Vec3([10.0, 0.0, 0.0])],
+        )
+        .unwrap();
+        rt.execute(
+            Op::SetRotationEuler,
+            &[Value::Handle(root_h), Value::Vec3([0.0, 90.0, 0.0])],
+        )
+        .unwrap();
+        let Value::Vec3(pos) = rt
+            .execute(Op::GetPosition, &[Value::Handle(child_h)])
+            .unwrap()
+        else {
+            panic!("world position");
+        };
+        for (got, want) in pos.iter().zip([13.0, 2.0, -1.0]) {
+            assert!((got - want).abs() < 1e-3, "world position {pos:?}");
+        }
+        let Value::Vec3(local) = rt
+            .execute(Op::GetLocalPosition, &[Value::Handle(child_h)])
+            .unwrap()
+        else {
+            panic!("local position");
+        };
+        assert_eq!(local, [1.0, 2.0, 3.0]);
+        let Value::Vec3(forward) = rt
+            .execute(Op::GetForward, &[Value::Handle(child_h)])
+            .unwrap()
+        else {
+            panic!("forward");
+        };
+        assert!(
+            (forward[0] - 1.0).abs() < 1e-3 && forward[1].abs() < 1e-3,
+            "{forward:?}"
+        );
+        let Value::Vec3(euler) = rt
+            .execute(Op::GetRotationEuler, &[Value::Handle(child_h)])
+            .unwrap()
+        else {
+            panic!("world rotation");
+        };
+        assert!((euler[1] - 90.0).abs() < 1e-3, "{euler:?}");
+        assert_eq!(
+            rt.execute(Op::GetParent, &[Value::Handle(child_h)])
+                .unwrap(),
+            Value::Handle(root_h)
+        );
+        assert_eq!(
+            rt.execute(Op::GetChildCount, &[Value::Handle(root_h)])
+                .unwrap(),
+            Value::Num(1.0)
+        );
+        assert_eq!(
+            rt.execute(Op::GetChild, &[Value::Handle(root_h), Value::Num(0.0)])
+                .unwrap(),
+            Value::Handle(child_h)
+        );
+        assert_eq!(
+            rt.execute(
+                Op::FindChild,
+                &[Value::Handle(root_h), Value::Str("Child".into())]
+            )
+            .unwrap(),
+            Value::Handle(child_h)
+        );
+        assert_eq!(
+            rt.execute(Op::GetRoot, &[Value::Handle(child_h)]).unwrap(),
+            Value::Handle(root_h)
+        );
+        let Value::Vec3(world_point) = rt
+            .execute(
+                Op::TransformPoint,
+                &[Value::Handle(root_h), Value::Vec3([1.0, 0.0, 0.0])],
+            )
+            .unwrap()
+        else {
+            panic!("transform point");
+        };
+        assert!(
+            (world_point[0] - 10.0).abs() < 1e-3 && (world_point[2] + 1.0).abs() < 1e-3,
+            "{world_point:?}"
+        );
+
+        // Detaching keeps world position and rotation.
+        rt.execute(
+            Op::SetParent,
+            &[Value::Handle(child_h), Value::Nil, Value::Bool(true)],
+        )
+        .unwrap();
+        let Value::Vec3(detached) = rt
+            .execute(Op::GetPosition, &[Value::Handle(child_h)])
+            .unwrap()
+        else {
+            panic!("detached position");
+        };
+        assert!((detached[0] - 13.0).abs() < 1e-3, "{detached:?}");
+        assert_eq!(
+            rt.execute(Op::GetParent, &[Value::Handle(child_h)])
+                .unwrap(),
+            Value::Nil
+        );
+
+        // Reparenting into a descendant is rejected.
+        rt.execute(
+            Op::SetParent,
+            &[
+                Value::Handle(child_h),
+                Value::Handle(root_h),
+                Value::Bool(false),
+            ],
+        )
+        .unwrap();
+        assert!(
+            rt.execute(
+                Op::SetParent,
+                &[
+                    Value::Handle(root_h),
+                    Value::Handle(child_h),
+                    Value::Bool(true)
+                ],
+            )
+            .is_err()
+        );
+
+        // Components: CreatePrimitive adds a mesh + collider; Add/Remove/Has round-trip.
+        let cube = rt
+            .execute(
+                Op::CreatePrimitive,
+                &[Value::Str("Cube".into()), Value::Nil],
+            )
+            .unwrap();
+        let Value::Handle(cube_h) = cube else {
+            panic!("cube handle");
+        };
+        for kind in ["MeshRenderer", "BoxCollider", "Transform"] {
+            assert_eq!(
+                rt.execute(
+                    Op::HasComponent,
+                    &[Value::Handle(cube_h), Value::Str(kind.into())]
+                )
+                .unwrap(),
+                Value::Bool(true),
+                "{kind}"
+            );
+        }
+        assert_eq!(
+            rt.execute(
+                Op::AddComponent,
+                &[Value::Handle(cube_h), Value::Str("Rigidbody".into())]
+            )
+            .unwrap(),
+            Value::Bool(true)
+        );
+        assert_eq!(
+            rt.execute(
+                Op::RemoveComponent,
+                &[Value::Handle(cube_h), Value::Str("Rigidbody".into())]
+            )
+            .unwrap(),
+            Value::Bool(true)
+        );
+        assert_eq!(
+            rt.execute(
+                Op::HasComponent,
+                &[Value::Handle(cube_h), Value::Str("Rigidbody".into())]
+            )
+            .unwrap(),
+            Value::Bool(false)
+        );
+
+        // Activation hides children and Find skips inactive objects.
+        rt.execute(Op::SetActive, &[Value::Handle(root_h), Value::Bool(false)])
+            .unwrap();
+        let child = rt
+            .execute(
+                Op::CreateGameObject,
+                &[Value::Str("Hidden".into()), Value::Handle(root_h)],
+            )
+            .unwrap();
+        let Value::Handle(hidden_h) = child else {
+            panic!("hidden handle");
+        };
+        assert_eq!(
+            rt.execute(Op::GetActiveSelf, &[Value::Handle(root_h)])
+                .unwrap(),
+            Value::Bool(false)
+        );
+        assert_eq!(
+            rt.execute(Op::GetActiveInHierarchy, &[Value::Handle(hidden_h)])
+                .unwrap(),
+            Value::Bool(false)
+        );
+        assert_eq!(
+            rt.execute(Op::FindObject, &[Value::Str("Hidden".into())])
+                .unwrap(),
+            Value::Nil
+        );
+    }
+
+    #[test]
+    fn lua_script_uses_hierarchy_and_components() {
+        let path = temp_script(
+            "hierarchy.lua",
+            r#"
+function Start()
+  local root = GameObject.Find("Root")
+  local child = root.transform:Find("Child")
+  Debug.Log("child local " .. child.transform.localPosition.x .. "," .. child.transform.localPosition.y .. "," .. child.transform.localPosition.z)
+  child.transform.position = Vector3(5, 0, 0)
+  Debug.Log("child world " .. child.transform.position.x .. " parent " .. child.transform.parent.name)
+  local cube = GameObject.CreatePrimitive("Cube")
+  cube.transform.parent = root.transform
+  cube.transform.localPosition = Vector3(0, 2, 0)
+  Debug.Log("cube world " .. cube.transform.position.x .. "," .. cube.transform.position.y)
+  cube:AddComponent("Rigidbody")
+  Debug.Log("has rigidbody " .. tostring(cube:HasComponent("Rigidbody")))
+  root:SetActive(false)
+  Debug.Log("active in hierarchy " .. tostring(child.activeInHierarchy))
+end
+function Update() end
+"#,
+        );
+        let mut scene = Scene::new("test");
+        let root = scene.create_object("Root", None);
+        scene.object_mut(root).unwrap().transform_mut().position = Vec3::new(0.0, 0.0, 0.0);
+        let child = scene.create_object("Child", Some(root));
+        scene.object_mut(child).unwrap().transform_mut().position = Vec3::new(0.0, 1.0, 0.0);
+        scene
+            .object_mut(root)
+            .unwrap()
+            .add_component(Component::Script(ScriptComponent {
+                script: path.to_string_lossy().into_owned(),
+            }));
+        let engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert!(
+            logs.contains(&"child local 0.0,1.0,0.0".to_owned()),
+            "{logs:?}"
+        );
+        assert!(
+            logs.contains(&"child world 5.0 parent Root".to_owned()),
+            "{logs:?}"
+        );
+        assert!(logs.contains(&"cube world 0.0,2.0".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"has rigidbody true".to_owned()), "{logs:?}");
+        assert!(
+            logs.contains(&"active in hierarchy false".to_owned()),
+            "{logs:?}"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn csharp_script_uses_hierarchy() {
+        let path = temp_script(
+            "Hierarchy.cs",
+            r#"
+using Fabr;
+
+public class Hierarchy : FabrBehaviour
+{
+    public override void Start()
+    {
+        Transform child = transform.Find("Child");
+        Debug.Log("cs find " + (child != null));
+        Debug.Log("cs child local " + child.localPosition.x + "," + child.localPosition.y);
+        child.position = new Vector3(5f, 0f, 0f);
+        Debug.Log("cs child world " + child.position.x + " parent " + child.parent.name);
+        GameObject cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        cube.transform.parent = transform;
+        cube.transform.localPosition = new Vector3(0f, 2f, 0f);
+        cube.AddComponent<Rigidbody>();
+        Debug.Log("cs cube " + cube.transform.position.y + " rb " + cube.HasComponent("Rigidbody"));
+        Debug.Log("cs child count " + transform.childCount + " root " + child.root.name);
+        gameObject.SetActive(false);
+        Debug.Log("cs active " + cube.activeInHierarchy);
+    }
+
+    public override void Update() { }
+}
+"#,
+        );
+        let mut scene = Scene::new("test");
+        let root = scene.create_object("Root", None);
+        let child = scene.create_object("Child", Some(root));
+        scene.object_mut(child).unwrap().transform_mut().position = Vec3::new(0.0, 1.0, 0.0);
+        scene
+            .object_mut(root)
+            .unwrap()
+            .add_component(Component::Script(ScriptComponent {
+                script: path.to_string_lossy().into_owned(),
+            }));
+        let engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert!(logs.contains(&"cs find True".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"cs child local 0,1".to_owned()), "{logs:?}");
+        assert!(
+            logs.contains(&"cs child world 5 parent Root".to_owned()),
+            "{logs:?}"
+        );
+        assert!(logs.contains(&"cs cube 2 rb True".to_owned()), "{logs:?}");
+        assert!(
+            logs.contains(&"cs child count 2 root Root".to_owned()),
+            "{logs:?}"
+        );
+        assert!(logs.contains(&"cs active False".to_owned()), "{logs:?}");
+        let _ = std::fs::remove_file(&path);
+    }
 }
