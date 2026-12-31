@@ -2259,4 +2259,174 @@ public class Callbacks : FabrBehaviour
         assert!(engine.errors().is_empty(), "{:?}", engine.errors());
         let _ = std::fs::remove_file(&path);
     }
+    #[test]
+    fn lua_coroutines_wait_and_stop() {
+        let path = temp_script(
+            "coro.lua",
+            r#"
+local loops = 0
+function Start()
+  StartCoroutine(sequence, "arg")
+  StartCoroutine(loop)
+  StartCoroutine(fixed_wait)
+end
+function sequence(tag)
+  Debug.Log("co start " .. tag)
+  coroutine.yield(WaitForSeconds(0.1))
+  Debug.Log("co after wait")
+  coroutine.yield(nil)
+  Debug.Log("co frame done")
+end
+function loop()
+  while true do
+    loops = loops + 1
+    Debug.Log("co loop " .. loops)
+    coroutine.yield(nil)
+  end
+end
+function fixed_wait()
+  coroutine.yield(WaitForFixedUpdate())
+  coroutine.yield(WaitForFixedUpdate())
+  Debug.Log("co fixed tick")
+end
+function Update() end
+"#,
+        );
+        let scene = scripted_scene(&path);
+        let mut engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert!(logs.contains(&"co start arg".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"co loop 1".to_owned()), "{logs:?}");
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert!(
+            !logs.contains(&"co after wait".to_owned()),
+            "0.1s wait not elapsed: {logs:?}"
+        );
+        assert!(logs.contains(&"co loop 2".to_owned()), "{logs:?}");
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert!(logs.contains(&"co after wait".to_owned()), "{logs:?}");
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert!(logs.contains(&"co frame done".to_owned()), "{logs:?}");
+        // 0.1s of updates is 5 fixed steps of 0.02s, so the two fixed waits finished.
+        assert!(logs.contains(&"co fixed tick".to_owned()), "{logs:?}");
+        // Deactivating stops coroutines.
+        let handle = engine
+            .world()
+            .objects()
+            .find(|(_, o)| o.name == "Cube")
+            .map(|(h, _)| h.bits())
+            .unwrap();
+        engine
+            .runtime()
+            .execute(Op::SetActive, &[Value::Handle(handle), Value::Bool(false)])
+            .unwrap();
+        engine.update(0.05);
+        let count = engine.logs().len();
+        engine.update(0.05);
+        engine.update(0.05);
+        assert_eq!(
+            engine.logs().len(),
+            count,
+            "stopped coroutines do not resume"
+        );
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn csharp_coroutines_wait_and_stop() {
+        let path = temp_script(
+            "Coroutines.cs",
+            r#"
+using System.Collections;
+using Fabr;
+
+public class Coroutines : FabrBehaviour
+{
+    public override void Start()
+    {
+        StartCoroutine(Sequence());
+        StartCoroutine(Loop());
+        StartCoroutine(FixedWait());
+    }
+
+    private IEnumerator Sequence()
+    {
+        Debug.Log("cs co start");
+        yield return new WaitForSeconds(0.1f);
+        Debug.Log("cs co after wait");
+        yield return null;
+        Debug.Log("cs co frame done");
+    }
+
+    private IEnumerator Loop()
+    {
+        int i = 0;
+        while (true)
+        {
+            i++;
+            Debug.Log("cs co loop " + i);
+            yield return null;
+        }
+    }
+
+    private IEnumerator FixedWait()
+    {
+        yield return new WaitForFixedUpdate();
+        yield return new WaitForFixedUpdate();
+        Debug.Log("cs fixed tick");
+    }
+
+    public override void Update() { }
+}
+"#,
+        );
+        let scene = scripted_scene(&path);
+        let mut engine = ScriptEngine::new(&scene);
+        if engine.errors().iter().any(|e| e.contains("dotnet")) {
+            let _ = std::fs::remove_file(&path);
+            eprintln!("skipping C# test: dotnet unavailable");
+            return;
+        }
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert!(logs.contains(&"cs co start".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"cs co loop 1".to_owned()), "{logs:?}");
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert!(!logs.contains(&"cs co after wait".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"cs co loop 2".to_owned()), "{logs:?}");
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert!(logs.contains(&"cs co after wait".to_owned()), "{logs:?}");
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert!(logs.contains(&"cs co frame done".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"cs fixed tick".to_owned()), "{logs:?}");
+        let handle = engine
+            .world()
+            .objects()
+            .find(|(_, o)| o.name == "Cube")
+            .map(|(h, _)| h.bits())
+            .unwrap();
+        engine
+            .runtime()
+            .execute(Op::SetActive, &[Value::Handle(handle), Value::Bool(false)])
+            .unwrap();
+        engine.update(0.05);
+        let count = engine.logs().len();
+        engine.update(0.05);
+        engine.update(0.05);
+        assert_eq!(
+            engine.logs().len(),
+            count,
+            "stopped coroutines do not resume"
+        );
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let _ = std::fs::remove_file(&path);
+    }
 }

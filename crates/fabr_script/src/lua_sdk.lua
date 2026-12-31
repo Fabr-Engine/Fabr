@@ -923,3 +923,106 @@ function Object.Destroy(target)
 end
 Instantiate = Object.Instantiate
 Destroy = Object.Destroy
+
+-- Coroutines ----------------------------------------------------------------
+
+local coroutines = {}
+local next_coroutine_id = 1
+
+function WaitForSeconds(seconds)
+  return { _fabr_kind = "seconds", _fabr_wait = seconds or 0 }
+end
+function WaitForFixedUpdate()
+  return { _fabr_kind = "fixed", _fabr_wait = 0 }
+end
+function WaitForEndOfFrame()
+  return { _fabr_kind = "frame", _fabr_wait = 0 }
+end
+
+local function resume_coroutine(entry, ...)
+  if entry.dead then
+    return
+  end
+  local ok, result = coroutine.resume(entry.co, ...)
+  if not ok then
+    F.log("[coroutine error] " .. tostring(result))
+    entry.dead = true
+    coroutines[entry.handle] = nil
+    return
+  end
+  if coroutine.status(entry.co) == "dead" then
+    entry.dead = true
+    coroutines[entry.handle] = nil
+    return
+  end
+  if type(result) == "table" and result._fabr_kind then
+    entry.kind = result._fabr_kind
+    entry.wait = result._fabr_wait or 0
+  else
+    entry.kind = "frame"
+    entry.wait = 0
+  end
+end
+
+function StartCoroutine(fn, ...)
+  local co
+  if type(fn) == "thread" then
+    co = fn
+  elseif type(fn) == "function" then
+    co = coroutine.create(fn)
+  else
+    error("StartCoroutine expects a function or coroutine, got " .. type(fn))
+  end
+  local id = next_coroutine_id
+  next_coroutine_id = next_coroutine_id + 1
+  local entry = { co = co, wait = 0, kind = "frame", dead = false, handle = id }
+  coroutines[id] = entry
+  resume_coroutine(entry, ...)
+  return id
+end
+
+function StopCoroutine(id)
+  local entry = coroutines[id]
+  if entry then
+    entry.dead = true
+    coroutines[id] = nil
+  end
+end
+
+function StopAllCoroutines()
+  for _, entry in pairs(coroutines) do
+    entry.dead = true
+  end
+  coroutines = {}
+end
+
+function __fabr_tick_coroutines(dt, mode)
+  local ids = {}
+  for id in pairs(coroutines) do
+    ids[#ids + 1] = id
+  end
+  table.sort(ids)
+  for _, id in ipairs(ids) do
+    local entry = coroutines[id]
+    if entry and not entry.dead then
+      if entry.kind == "fixed" then
+        if mode == "fixed" then
+          resume_coroutine(entry)
+        end
+      elseif entry.kind == "seconds" then
+        if mode == "frame" then
+          entry.wait = entry.wait - dt
+          if entry.wait <= 0 then
+            resume_coroutine(entry)
+          end
+        end
+      elseif mode == "frame" then
+        if entry.wait <= 0 then
+          resume_coroutine(entry)
+        else
+          entry.wait = entry.wait - dt
+        end
+      end
+    end
+  end
+end

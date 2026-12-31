@@ -60,8 +60,9 @@ impl LuaBehaviour {
         call_hook(&self.lua, "OnEnable", ()).map_err(|e| format!("{}: {e}", self.path.display()))
     }
 
-    /// Unity: `OnDisable`.
+    /// Unity: `OnDisable` (stops running coroutines like Unity).
     pub fn on_disable(&self) -> Result<(), String> {
+        self.stop_coroutines();
         call_hook(&self.lua, "OnDisable", ()).map_err(|e| format!("{}: {e}", self.path.display()))
     }
 
@@ -70,17 +71,48 @@ impl LuaBehaviour {
         call_hook(&self.lua, "LateUpdate", ()).map_err(|e| format!("{}: {e}", self.path.display()))
     }
 
-    /// Unity: `OnDestroy`.
+    /// Unity: `OnDestroy` (stops running coroutines like Unity).
     pub fn on_destroy(&self) -> Result<(), String> {
+        self.stop_coroutines();
         call_hook(&self.lua, "OnDestroy", ()).map_err(|e| format!("{}: {e}", self.path.display()))
     }
 
-    pub fn update(&self) -> Result<(), String> {
-        call_hook(&self.lua, "Update", ()).map_err(|e| format!("{}: {e}", self.path.display()))
+    fn stop_coroutines(&self) {
+        let stop: mlua::Result<Option<Function>> = self.lua.globals().get("StopAllCoroutines");
+        if let Ok(Some(func)) = stop {
+            let _ = func.call::<()>(());
+        }
     }
 
-    pub fn fixed_update(&self) -> Result<(), String> {
-        call_hook(&self.lua, "FixedUpdate", ()).map_err(|e| format!("{}: {e}", self.path.display()))
+    fn tick_coroutines(&self, runtime: &Runtime, mode: &str) -> Result<(), String> {
+        let dt = runtime.with_state(|s| {
+            if mode == "fixed" {
+                s.fixed_delta_time
+            } else {
+                s.delta_time
+            }
+        });
+        let tick: Option<Function> = self
+            .lua
+            .globals()
+            .get("__fabr_tick_coroutines")
+            .map_err(lua_err)?;
+        if let Some(tick) = tick {
+            tick.call::<()>((f64::from(dt), mode))
+                .map_err(|e| format!("{}: {e}", self.path.display()))?;
+        }
+        Ok(())
+    }
+
+    pub fn update(&self, runtime: &Runtime) -> Result<(), String> {
+        call_hook(&self.lua, "Update", ()).map_err(|e| format!("{}: {e}", self.path.display()))?;
+        self.tick_coroutines(runtime, "frame")
+    }
+
+    pub fn fixed_update(&self, runtime: &Runtime) -> Result<(), String> {
+        call_hook(&self.lua, "FixedUpdate", ())
+            .map_err(|e| format!("{}: {e}", self.path.display()))?;
+        self.tick_coroutines(runtime, "fixed")
     }
 
     /// Calls `hook(other)` where `other` is wrapped as a `GameObject` (trigger and collision

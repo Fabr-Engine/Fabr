@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -969,13 +970,63 @@ namespace Fabr
         public void Rotate(Vector3 v) => Native.SetVec(12, handle, v);
     }
 
+    public class WaitForSeconds
+    {
+        internal float seconds;
+
+        public WaitForSeconds(float seconds)
+        {
+            this.seconds = seconds;
+        }
+    }
+
+    public sealed class WaitForFixedUpdate
+    {
+    }
+
+    public sealed class WaitForEndOfFrame
+    {
+    }
+
+    public class WaitUntil
+    {
+        internal Func<bool> predicate;
+
+        public WaitUntil(Func<bool> predicate)
+        {
+            this.predicate = predicate;
+        }
+    }
+
+    public class WaitWhile
+    {
+        internal Func<bool> predicate;
+
+        public WaitWhile(Func<bool> predicate)
+        {
+            this.predicate = predicate;
+        }
+    }
+
+    public class Coroutine
+    {
+        internal long token;
+    }
+
     public abstract class FabrBehaviour
     {
         internal GameObject __go;
+        internal long __id;
 
         public GameObject gameObject => __go;
 
         public Transform transform => __go.transform;
+
+        public Coroutine StartCoroutine(IEnumerator routine) => ScriptHost.StartCoroutine(__id, routine);
+
+        public void StopCoroutine(Coroutine routine) => ScriptHost.StopCoroutine(__id, routine);
+
+        public void StopAllCoroutines() => ScriptHost.StopAllCoroutines(__id);
 
         public virtual void Awake() { }
 
@@ -1467,6 +1518,17 @@ namespace Fabr
     public static class ScriptHost
     {
         private static readonly Dictionary<long, FabrBehaviour> Instances = new();
+        private sealed class CoroutineState
+        {
+            public Coroutine handle;
+            public readonly List<IEnumerator> Stack = new();
+            public float WaitSeconds;
+            public bool WaitingFrame;
+            public bool WaitingFixed;
+            public bool Done;
+        }
+        private static readonly Dictionary<long, List<CoroutineState>> Coroutines = new();
+        private static long nextCoroutineToken = 1;
         private static long nextId = 1;
         private static Type behaviourType;
         private static readonly System.Collections.Concurrent.BlockingCollection<Action> Work =
@@ -1569,10 +1631,154 @@ namespace Fabr
                 var behaviour = (FabrBehaviour)Activator.CreateInstance(behaviourType);
                 behaviour.__go = new GameObject(objectHandle);
                 long id = nextId++;
+                behaviour.__id = id;
                 Instances[id] = behaviour;
                 created = id;
             });
             return created;
+        }
+
+        internal static Coroutine StartCoroutine(long owner, IEnumerator routine)
+        {
+            if (routine == null)
+            {
+                return null;
+            }
+            var state = new CoroutineState { handle = new Coroutine() };
+            state.handle.token = nextCoroutineToken++;
+            state.Stack.Add(routine);
+            if (!Coroutines.TryGetValue(owner, out List<CoroutineState> list))
+            {
+                list = new List<CoroutineState>();
+                Coroutines[owner] = list;
+            }
+            list.Add(state);
+            StepCoroutine(state);
+            return state.handle;
+        }
+
+        internal static void StopCoroutine(long owner, Coroutine routine)
+        {
+            if (routine == null || !Coroutines.TryGetValue(owner, out List<CoroutineState> list))
+            {
+                return;
+            }
+            list.RemoveAll(s => s.handle.token == routine.token);
+        }
+
+        internal static void StopAllCoroutines(long owner)
+        {
+            Coroutines.Remove(owner);
+        }
+
+        private static void StepCoroutine(CoroutineState state)
+        {
+            while (!state.Done && state.Stack.Count > 0)
+            {
+                IEnumerator top = state.Stack[state.Stack.Count - 1];
+                bool moved;
+                try
+                {
+                    moved = top.MoveNext();
+                }
+                catch (Exception ex)
+                {
+                    Debug.Log("[csharp exception] " + ex.GetType().Name + ": " + ex.Message);
+                    state.Done = true;
+                    return;
+                }
+                if (!moved)
+                {
+                    state.Stack.RemoveAt(state.Stack.Count - 1);
+                    continue;
+                }
+                object current = top.Current;
+                if (current is IEnumerator nested)
+                {
+                    state.Stack.Add(nested);
+                    continue;
+                }
+                if (current is WaitForSeconds waitSeconds)
+                {
+                    state.WaitSeconds = waitSeconds.seconds;
+                    return;
+                }
+                if (current is WaitForFixedUpdate)
+                {
+                    state.WaitingFixed = true;
+                    return;
+                }
+                if (current is WaitUntil until)
+                {
+                    if (until.predicate != null && until.predicate())
+                    {
+                        continue;
+                    }
+                    state.WaitingFrame = true;
+                    return;
+                }
+                if (current is WaitWhile waitWhile)
+                {
+                    if (waitWhile.predicate != null && !waitWhile.predicate())
+                    {
+                        continue;
+                    }
+                    state.WaitingFrame = true;
+                    return;
+                }
+                // null, WaitForEndOfFrame and unknown values resume on the next frame.
+                state.WaitingFrame = true;
+                return;
+            }
+            if (state.Stack.Count == 0)
+            {
+                state.Done = true;
+            }
+        }
+
+        private static void TickCoroutines(long owner, float dt, bool fixedTick)
+        {
+            if (!Coroutines.TryGetValue(owner, out List<CoroutineState> list))
+            {
+                return;
+            }
+            for (int i = 0; i < list.Count; i++)
+            {
+                CoroutineState state = list[i];
+                if (state.Done)
+                {
+                    continue;
+                }
+                if (fixedTick)
+                {
+                    if (!state.WaitingFixed)
+                    {
+                        continue;
+                    }
+                    state.WaitingFixed = false;
+                }
+                else
+                {
+                    if (state.WaitingFixed)
+                    {
+                        continue;
+                    }
+                    if (state.WaitingFrame)
+                    {
+                        state.WaitingFrame = false;
+                    }
+                    else if (state.WaitSeconds > 0f)
+                    {
+                        state.WaitSeconds -= dt;
+                        if (state.WaitSeconds > 0f)
+                        {
+                            continue;
+                        }
+                    }
+                }
+                StepCoroutine(state);
+            }
+            list.RemoveAll(s => s.Done);
         }
 
         private static void Safe(Action action)
@@ -1625,6 +1831,7 @@ namespace Fabr
                     return;
                 }
                 Bind(host);
+                StopAllCoroutines(id);
                 Safe(() => behaviour.OnDisable());
             });
         }
@@ -1639,6 +1846,7 @@ namespace Fabr
                     return;
                 }
                 Bind(host);
+                StopAllCoroutines(id);
                 Safe(() => behaviour.OnDestroy());
             });
         }
@@ -1669,7 +1877,11 @@ namespace Fabr
                 }
                 Bind(host);
                 Time.Refresh();
-                Safe(() => behaviour.FixedUpdate());
+                Safe(() =>
+                {
+                    behaviour.FixedUpdate();
+                    TickCoroutines(id, dt, true);
+                });
             });
         }
 
@@ -1751,14 +1963,22 @@ namespace Fabr
                 }
                 Bind(host);
                 Time.Refresh();
-                Safe(() => behaviour.Update());
+                Safe(() =>
+                {
+                    behaviour.Update();
+                    TickCoroutines(id, dt, false);
+                });
             });
         }
 
         [UnmanagedCallersOnly]
         public static void Destroy(long id)
         {
-            Run(() => Instances.Remove(id));
+            Run(() =>
+            {
+                Coroutines.Remove(id);
+                Instances.Remove(id);
+            });
         }
     }
 }

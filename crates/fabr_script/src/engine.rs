@@ -530,7 +530,7 @@ impl ScriptEngine {
             }
             let result: Result<(), String> = match &self.instances[index].host {
                 #[cfg(feature = "lua")]
-                Host::Lua(lua) => lua.fixed_update(),
+                Host::Lua(lua) => lua.fixed_update(&runtime),
                 #[cfg(feature = "rust")]
                 Host::Rust { id } => {
                     if let Some(plugin) = self.plugins.get(&self.instances[index].path) {
@@ -708,7 +708,7 @@ impl ScriptEngine {
             }
             let result: Result<(), String> = match &self.instances[index].host {
                 #[cfg(feature = "lua")]
-                Host::Lua(lua) => lua.update(),
+                Host::Lua(lua) => lua.update(&runtime),
                 #[cfg(feature = "rust")]
                 Host::Rust { id } => {
                     if let Some(plugin) = self.plugins.get(&self.instances[index].path) {

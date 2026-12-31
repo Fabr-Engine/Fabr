@@ -33,7 +33,7 @@ the Notes column.
 | `OnTriggerEnter` / `OnTriggerExit` | done | Argument is the other `GameObject`. |
 | `OnTriggerStay` | done | Emitted every fixed step while overlapping. Docs: `docs/sdk/lifecycle.md`. |
 | `OnCollisionEnter` / `Exit` / `Stay` | done | Emitted from AABB contacts during rigidbody push-out, to both objects; dynamic-vs-dynamic pairs not resolved (no callbacks); no `Collision` contact data. |
-| Coroutines (`StartCoroutine`, `WaitForSeconds`, …) | missing | |
+| Coroutines (`StartCoroutine`, `WaitForSeconds`, …) | partial | Lua and C#: `StartCoroutine`, `StopCoroutine`, `StopAllCoroutines`, `WaitForSeconds`, `WaitForFixedUpdate`, `WaitForEndOfFrame` (C# also `WaitUntil`/`WaitWhile`, nested `IEnumerator`). No name-based `StartCoroutine(string)`, no Rust host support. Docs: `docs/sdk/lifecycle.md`. |
 | `Invoke` / `InvokeRepeating` / `CancelInvoke` | missing | |
 | Script hosts | done | Lua 5.4, C# (Roslyn + hostfxr), Rust cdylib; hot reload in the editor. |
 

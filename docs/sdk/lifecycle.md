@@ -17,6 +17,65 @@ order. The engine (`fabr_script::ScriptEngine`) drives them.
 | `OnDisable` | When the object becomes inactive or is destroyed | Runs before `OnDestroy` when the object is destroyed. |
 | `OnDestroy` | When the object is destroyed (`Object.Destroy` or an ancestor destroyed), and on scene unload | The destroyed object already left the world; other objects can still be accessed. |
 
+## Coroutines
+
+Lua:
+
+```lua
+function Start()
+  StartCoroutine(fade_in, 0.5)
+end
+
+function fade_in(duration)
+  local t = 0
+  while t < duration do
+    t = t + Time.deltaTime
+    coroutine.yield(nil)              -- next Update
+  end
+  Debug.Log("lit")
+  coroutine.yield(WaitForSeconds(0.2)) -- seconds of game time
+  coroutine.yield(WaitForFixedUpdate()) -- next FixedUpdate
+  Debug.Log("done")
+end
+```
+
+- `StartCoroutine(fn, ...)` (a function or a `coroutine.create` thread) resumes immediately
+  until the first `coroutine.yield`, then returns a numeric handle.
+- `coroutine.yield()` / `yield(nil)` / `yield(WaitForEndOfFrame())` resume on the next frame's
+  `Update` phase; `yield(WaitForSeconds(t))` waits `t` scaled seconds; `yield(WaitForFixedUpdate())`
+  resumes on the next fixed step after `FixedUpdate`.
+- `StopCoroutine(handle)` and `StopAllCoroutines()`; deactivating (`SetActive(false)`) or
+  destroying the object stops all of its coroutines, like Unity.
+- Errors inside a coroutine are logged as `[coroutine error] ...` and stop that coroutine.
+
+C#:
+
+```csharp
+public override void Start() { StartCoroutine(Run()); }
+
+private IEnumerator Run()
+{
+    Debug.Log("start");
+    yield return new WaitForSeconds(0.5f);
+    yield return new WaitForFixedUpdate();
+    yield return null;                 // next frame
+    yield return new WaitUntil(() => Input.GetKeyDown(KeyCode.Space));
+    yield return new WaitWhile(() => Time.time < 10f);
+    yield return SubRoutine();         // nested IEnumerator runs to completion first
+}
+```
+
+- `StartCoroutine(IEnumerator)`, `StopCoroutine(Coroutine)`, `StopAllCoroutines()`,
+  `WaitForSeconds`, `WaitForFixedUpdate`, `WaitForEndOfFrame`, `WaitUntil(Func<bool>)`,
+  `WaitWhile(Func<bool>)`.
+- Coroutines run on the script worker thread, stop on `OnDisable` / `OnDestroy`, and their
+  exceptions are caught and logged as `[csharp exception] ...` without killing the behaviour.
+- Rust plugins have no coroutine API yet; use a state machine or timers in `update`.
+
+Divergence: there is no `StartCoroutine(string methodName)` name-based overload, and frame
+waits resume right after the behaviour's own `Update` (Unity resumes after all `Update`
+callbacks). Timer waits use scaled frame time (`timeScale = 0` freezes them).
+
 ## Activation
 
 An instance whose object is inactive (`SetActive(false)`, or any ancestor inactive) does not
@@ -94,8 +153,9 @@ Rust plugin ABI: version 5 (`fabr_plugin_trigger` / `fabr_plugin_collision` take
 
 Tests: `lua_lifecycle_awake_start_fixed_update_update_ondestroy`,
 `lua_on_enable_disable_and_late_update`, `lua_inactive_object_awakes_when_activated`,
-`lua_trigger_stay_and_collision_callbacks`, `csharp_lifecycle_awake_update_ondestroy`,
-`csharp_on_enable_disable_and_late_update`, `csharp_collision_callbacks` in
+`lua_trigger_stay_and_collision_callbacks`, `lua_coroutines_wait_and_stop`,
+`csharp_lifecycle_awake_update_ondestroy`, `csharp_on_enable_disable_and_late_update`,
+`csharp_collision_callbacks`, `csharp_coroutines_wait_and_stop` in
 `crates/fabr_script/src/lib.rs`; `step_events_reports_trigger_stay`,
 `collisions_report_enter_stay_and_exit` in `crates/fabr_physics/src/lib.rs`.
 
@@ -103,7 +163,7 @@ Divergences from Unity: activation/deactivation hooks are processed at the start
 frame rather than instantaneously; collisions are approximated by AABB overlap during the
 push-out resolution (dynamic-vs-dynamic pairs are not resolved, so they do not emit collision
 callbacks) and there is no contact point/normal data (`other` is the only argument, not a
-`Collision` object). Coroutines and `Invoke` are not implemented. `Object.Destroy` removes
+`Collision` object). `Invoke` / `InvokeRepeating` are not implemented. `Object.Destroy` removes
 the object immediately instead of end-of-frame; `OnDisable`/`OnDestroy` still run at the end
 of the step. Hot reload restarts the behaviour (`Awake` is not re-run, `Start` is called on
 the fresh instance).

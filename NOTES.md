@@ -230,3 +230,20 @@ Real Wayland display, vsync off, MAILBOX, 200 frames (1M) / 300 frames (10k), in
   105 tests pass, clippy/fmt clean.
 - Docs: lifecycle hooks table + divergences; API coverage rows updated.
 - Benchmarks re-run — no regression.
+
+## Coverage follow-up 5 — Coroutines
+
+- Lua SDK: `StartCoroutine(fn_or_thread, ...)` (resumes immediately to first yield),
+  `StopCoroutine`, `StopAllCoroutines`, `WaitForSeconds`, `WaitForFixedUpdate`,
+  `WaitForEndOfFrame`; host ticks the Lua scheduler after `Update` and `FixedUpdate`, stops
+  coroutines on `OnDisable`/`OnDestroy`; coroutine errors log `[coroutine error] ...`.
+- C# runtime: `FabrBehaviour.StartCoroutine(IEnumerator)`, `StopCoroutine`, `StopAllCoroutines`,
+  `WaitForSeconds`, `WaitForFixedUpdate`, `WaitForEndOfFrame`, `WaitUntil`, `WaitWhile`,
+  nested `IEnumerator`; scheduler lives in `ScriptHost` (worker thread), ticks after the
+  behaviour's `Update`/`FixedUpdate`, stops on disable/destroy.
+- Tests: `lua_coroutines_wait_and_stop`, `csharp_coroutines_wait_and_stop`. 107 tests pass.
+- Docs: lifecycle coroutine section; API coverage updated (partial: no name-based overload,
+  no Rust coroutine API).
+- Benchmark note: the machine was running a game (LabyMod/Minecraft `java` ~200% CPU, GPU ~64%)
+  during this period, so the 10k/1M numbers at the previous commit were noisy; re-measure when
+  idle before treating them as a regression.
