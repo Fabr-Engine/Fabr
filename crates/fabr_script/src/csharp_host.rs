@@ -6,6 +6,7 @@ use std::ffi::{CString, c_void};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 use libloading::Library;
@@ -16,6 +17,19 @@ use crate::runtime::Runtime;
 
 static NEXT_BUILD: AtomicU64 = AtomicU64::new(1);
 
+/// hostfxr runtime initialisation is not safe to run concurrently in one process.
+fn load_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+/// The managed `ScriptHost` keeps the current host pointer in static fields, so entry points
+/// must not be entered concurrently from several threads.
+fn call_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
 type CsCreateFn = unsafe extern "C" fn(*const FabrHost, u64) -> i64;
 type CsStartFn = unsafe extern "C" fn(i64, *const FabrHost, u64);
 type CsHookFn = unsafe extern "C" fn(i64, *const FabrHost, u64);
@@ -25,7 +39,6 @@ type CsDestroyFn = extern "C" fn(i64);
 
 type HostfxrInitFn = unsafe extern "C" fn(*const i8, *const c_void, *mut *mut c_void) -> i32;
 type HostfxrGetDelegateFn = unsafe extern "C" fn(*mut c_void, i32, *mut *mut c_void) -> i32;
-type HostfxrCloseFn = unsafe extern "C" fn(*mut c_void) -> i32;
 type LoadAssemblyFn = unsafe extern "C" fn(
     *const i8,
     *const i8,
@@ -167,12 +180,66 @@ impl Dotnet {
     }
 }
 
+/// Process-wide hostfxr runtime: .NET allows only one runtime per process, so every compiled
+/// behaviour assembly is loaded into it through the same `load_assembly_and_get_function_pointer`.
+struct HostRuntime {
+    load_fn: LoadAssemblyFn,
+    _lib: Library,
+    _ctx: *mut c_void,
+}
+
+// SAFETY: hostfxr's load_assembly_and_get_function_pointer is documented as callable from any
+// thread once the runtime is initialised.
+unsafe impl Send for HostRuntime {}
+unsafe impl Sync for HostRuntime {}
+
+fn host_runtime(config: &Path) -> Result<&'static HostRuntime, String> {
+    static RUNTIME: OnceLock<Result<HostRuntime, String>> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            let dotnet = Dotnet::discover()?;
+            let hostfxr = unsafe { Library::new(&dotnet.hostfxr) }
+                .map_err(|e| format!("load hostfxr: {e}"))?;
+            unsafe {
+                let init = *hostfxr
+                    .get::<HostfxrInitFn>(b"hostfxr_initialize_for_runtime_config\0")
+                    .map_err(|e| format!("hostfxr init symbol: {e}"))?;
+                let get_delegate = *hostfxr
+                    .get::<HostfxrGetDelegateFn>(b"hostfxr_get_runtime_delegate\0")
+                    .map_err(|e| format!("hostfxr delegate symbol: {e}"))?;
+                let config_c = CString::new(config.to_string_lossy().as_ref())
+                    .map_err(|_| "runtimeconfig path contains NUL".to_owned())?;
+                let mut ctx: *mut c_void = std::ptr::null_mut();
+                let rc = init(config_c.as_ptr(), std::ptr::null(), &mut ctx);
+                if rc < 0 || ctx.is_null() {
+                    return Err(format!("hostfxr init failed: 0x{rc:x}"));
+                }
+                let mut load_ptr: *mut c_void = std::ptr::null_mut();
+                let rc = get_delegate(
+                    ctx,
+                    HDT_LOAD_ASSEMBLY_AND_GET_FUNCTION_POINTER,
+                    &mut load_ptr,
+                );
+                if rc != 0 || load_ptr.is_null() {
+                    return Err(format!("hostfxr get_delegate failed: 0x{rc:x}"));
+                }
+                let load_fn: LoadAssemblyFn = std::mem::transmute(load_ptr);
+                Ok(HostRuntime {
+                    load_fn,
+                    _lib: hostfxr,
+                    _ctx: ctx,
+                })
+            }
+        })
+        .as_ref()
+        .map_err(std::clone::Clone::clone)
+}
+
 /// A compiled and loaded C# behaviour assembly.
 pub struct CsPlugin {
     path: PathBuf,
     modified: Option<SystemTime>,
     out_dir: PathBuf,
-    _hostfxr: Library,
     create: CsCreateFn,
     awake: CsHookFn,
     on_destroy: CsHookFn,
@@ -185,6 +252,9 @@ pub struct CsPlugin {
 
 impl CsPlugin {
     pub fn load(script: &Path) -> Result<Self, String> {
+        let _guard = load_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let modified = mtime(script);
         let dotnet = Dotnet::discover()?;
         let id = NEXT_BUILD.fetch_add(1, Ordering::Relaxed);
@@ -193,38 +263,12 @@ impl CsPlugin {
         let dll = dotnet.compile(script, &out_dir, &name)?;
         let config = out_dir.join(format!("{name}.runtimeconfig.json"));
 
-        let hostfxr =
-            unsafe { Library::new(&dotnet.hostfxr) }.map_err(|e| format!("load hostfxr: {e}"))?;
+        let _call = call_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let runtime = host_runtime(&config)?;
         let (create, awake, on_destroy, start, fixed_update, update, trigger, destroy) = unsafe {
-            let init = *hostfxr
-                .get::<HostfxrInitFn>(b"hostfxr_initialize_for_runtime_config\0")
-                .map_err(|e| format!("hostfxr init symbol: {e}"))?;
-            let get_delegate = *hostfxr
-                .get::<HostfxrGetDelegateFn>(b"hostfxr_get_runtime_delegate\0")
-                .map_err(|e| format!("hostfxr delegate symbol: {e}"))?;
-            let close = *hostfxr
-                .get::<HostfxrCloseFn>(b"hostfxr_close\0")
-                .map_err(|e| format!("hostfxr close symbol: {e}"))?;
-
-            let config_c = CString::new(config.to_string_lossy().as_ref())
-                .map_err(|_| "runtimeconfig path contains NUL".to_owned())?;
-            let mut ctx: *mut c_void = std::ptr::null_mut();
-            let rc = init(config_c.as_ptr(), std::ptr::null(), &mut ctx);
-            if rc < 0 || ctx.is_null() {
-                return Err(format!("hostfxr init failed: 0x{rc:x}"));
-            }
-            let mut load_ptr: *mut c_void = std::ptr::null_mut();
-            let rc = get_delegate(
-                ctx,
-                HDT_LOAD_ASSEMBLY_AND_GET_FUNCTION_POINTER,
-                &mut load_ptr,
-            );
-            close(ctx);
-            if rc != 0 || load_ptr.is_null() {
-                return Err(format!("hostfxr get_delegate failed: 0x{rc:x}"));
-            }
-            let load_fn: LoadAssemblyFn = std::mem::transmute(load_ptr);
-
+            let load_fn = runtime.load_fn;
             let dll_c = CString::new(dll.to_string_lossy().as_ref())
                 .map_err(|_| "assembly path contains NUL".to_owned())?;
             let type_c = CString::new(format!("Fabr.ScriptHost, {name}"))
@@ -268,7 +312,6 @@ impl CsPlugin {
             path: script.to_owned(),
             modified,
             out_dir,
-            _hostfxr: hostfxr,
             create,
             awake,
             on_destroy,
@@ -286,6 +329,9 @@ impl CsPlugin {
             out_str: RefCell::new(Vec::new()),
         };
         let host = make_host(&data);
+        let _guard = call_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         unsafe { (self.create)(&host, object) }
     }
 
@@ -295,6 +341,9 @@ impl CsPlugin {
             out_str: RefCell::new(Vec::new()),
         };
         let host = make_host(&data);
+        let _guard = call_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         unsafe { (self.awake)(id, &host, object) };
     }
 
@@ -304,6 +353,9 @@ impl CsPlugin {
             out_str: RefCell::new(Vec::new()),
         };
         let host = make_host(&data);
+        let _guard = call_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         unsafe { (self.on_destroy)(id, &host, object) };
     }
 
@@ -313,6 +365,9 @@ impl CsPlugin {
             out_str: RefCell::new(Vec::new()),
         };
         let host = make_host(&data);
+        let _guard = call_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         unsafe { (self.start)(id, &host, object) };
     }
 
@@ -322,6 +377,9 @@ impl CsPlugin {
             out_str: RefCell::new(Vec::new()),
         };
         let host = make_host(&data);
+        let _guard = call_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         unsafe { (self.fixed_update)(id, &host, object, dt) };
     }
 
@@ -331,6 +389,9 @@ impl CsPlugin {
             out_str: RefCell::new(Vec::new()),
         };
         let host = make_host(&data);
+        let _guard = call_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         unsafe { (self.trigger)(id, &host, object, other, i32::from(entered)) };
     }
 
@@ -340,10 +401,16 @@ impl CsPlugin {
             out_str: RefCell::new(Vec::new()),
         };
         let host = make_host(&data);
+        let _guard = call_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         unsafe { (self.update)(id, &host, object, dt) };
     }
 
     pub fn destroy(&self, id: i64) {
+        let _guard = call_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         (self.destroy)(id);
     }
 

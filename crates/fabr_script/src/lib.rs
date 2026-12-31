@@ -1156,4 +1156,119 @@ public class MathInput : FabrBehaviour
         assert!(logs.contains(&"cs delta 0.025".to_owned()), "{logs:?}");
         let _ = std::fs::remove_file(&path);
     }
+    fn write_test_prefab(name: &str) -> PathBuf {
+        use fabr_scene::{Material, MeshKind, MeshRenderer, MeshSource, Prefab, Transform};
+        let mut scene = Scene::new("prefab");
+        let root = scene.create_object("Crate", None);
+        {
+            let obj = scene.object_mut(root).unwrap();
+            obj.add_component(Component::MeshRenderer(MeshRenderer {
+                mesh: MeshSource::Primitive(MeshKind::Cube),
+                material: Material::default(),
+            }));
+        }
+        let lid = scene.create_object("Lid", Some(root));
+        scene.object_mut(lid).unwrap().transform_mut().position = Vec3::new(0.0, 0.6, 0.0);
+        let prefab = Prefab::from_scene(&scene, root).unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "fabr-script-prefab-{}-{}",
+            std::process::id(),
+            name
+        ));
+        let path = dir.join(name);
+        prefab.save(&path).unwrap();
+        let _ = Transform::default();
+        path
+    }
+
+    #[test]
+    fn lua_object_instantiate_prefab() {
+        let prefab = write_test_prefab("crate.prefab");
+        let path = temp_script(
+            "prefab.lua",
+            &format!(
+                r#"
+local spawned = false
+function Update()
+  if not spawned then
+    spawned = true
+    local crate = Object.InstantiatePrefab("{}", Vector3(4, 0, 0), Vector3(0, 90, 0))
+    if crate then
+      Debug.Log("prefab " .. crate.name .. " children " .. crate.transform.childCount .. " x " .. crate.transform.position.x)
+      local lid = crate.transform:GetChild(0)
+      Debug.Log("lid " .. lid.name .. " y " .. string.format("%.1f", lid.transform.localPosition.y))
+    end
+  end
+end
+"#,
+                prefab.display()
+            ),
+        );
+        let scene = scripted_scene(&path);
+        let mut engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert!(
+            logs.contains(&"prefab Crate children 1 x 4.0".to_owned()),
+            "{logs:?}"
+        );
+        assert!(logs.contains(&"lid Lid y 0.6".to_owned()), "{logs:?}");
+        let world = engine.world();
+        let crate_handle = world
+            .objects()
+            .find(|(_, o)| o.name == "Crate")
+            .map(|(h, _)| h)
+            .unwrap();
+        assert!(world.has::<fabr_scene::MeshRenderer>(crate_handle));
+        assert_eq!(world.child_count(crate_handle), 1);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir_all(prefab.parent().unwrap());
+    }
+
+    #[test]
+    fn csharp_object_instantiate_prefab() {
+        let prefab = write_test_prefab("crate_cs.prefab");
+        let path = temp_script(
+            "PrefabSpawn.cs",
+            &format!(
+                r#"
+using Fabr;
+
+public class PrefabSpawn : FabrBehaviour
+{{
+    private bool spawned;
+
+    public override void Update()
+    {{
+        if (spawned)
+        {{
+            return;
+        }}
+        spawned = true;
+        GameObject crate = Object.InstantiatePrefab("{p}", new Vector3(2f, 0f, 0f), new Vector3(0f, 0f, 0f));
+        Debug.Log("cs prefab " + crate.name + " children " + crate.transform.childCount + " x " + crate.transform.position.x);
+    }}
+}}
+"#,
+                p = prefab.display()
+            ),
+        );
+        let scene = scripted_scene(&path);
+        let mut engine = ScriptEngine::new(&scene);
+        if engine.errors().iter().any(|e| e.contains("dotnet")) {
+            let _ = std::fs::remove_file(&path);
+            eprintln!("skipping C# test: dotnet unavailable");
+            return;
+        }
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert!(
+            logs.contains(&"cs prefab Crate children 1 x 2".to_owned()),
+            "{logs:?}"
+        );
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir_all(prefab.parent().unwrap());
+    }
 }

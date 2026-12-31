@@ -502,7 +502,76 @@ impl World {
         map.get(&source).copied()
     }
 
-    /// World matrices for the given handle bits, `None` when the object is missing or its
+    /// Unity: `Object.Instantiate(prefab, position, rotation)` for a `.prefab` asset loaded at
+    /// runtime. Creates the prefab subtree (hierarchy, active flags, components) under
+    /// `parent` and returns the new root handle.
+    pub fn instantiate_prefab(
+        &mut self,
+        prefab: &fabr_scene::Prefab,
+        position: Option<Vec3>,
+        rotation: Option<Quat>,
+        parent: Option<Handle<WorldObject>>,
+    ) -> Option<Handle<WorldObject>> {
+        let root_id = prefab.objects.first()?.id;
+        let mut map: HashMap<ObjectId, Handle<WorldObject>> = HashMap::new();
+        for obj in &prefab.objects {
+            let obj_parent = if obj.id == root_id {
+                parent.filter(|p| self.objects.contains(*p))
+            } else {
+                obj.parent.and_then(|p| map.get(&p).copied())
+            };
+            let handle = self.create_object(obj.name.clone(), obj_parent);
+            if let Some(w) = self.objects.get_mut(handle) {
+                w.active = obj.active;
+            }
+            for component in &obj.components {
+                match component {
+                    SceneComponent::Transform(t) => {
+                        self.add_component(handle, t.clone());
+                    }
+                    SceneComponent::MeshRenderer(m) => {
+                        self.add_component(handle, m.clone());
+                    }
+                    SceneComponent::Camera(c) => {
+                        self.add_component(handle, c.clone());
+                    }
+                    SceneComponent::Light(l) => {
+                        self.add_component(handle, l.clone());
+                    }
+                    SceneComponent::Script(_) => {}
+                    SceneComponent::Rigidbody(r) => {
+                        self.add_component(handle, r.clone());
+                    }
+                    SceneComponent::BoxCollider(c) => {
+                        self.add_component(handle, c.clone());
+                    }
+                    SceneComponent::SphereCollider(c) => {
+                        self.add_component(handle, c.clone());
+                    }
+                    SceneComponent::AudioSource(a) => {
+                        self.add_component(handle, a.clone());
+                    }
+                    SceneComponent::AudioListener(a) => {
+                        self.add_component(handle, a.clone());
+                    }
+                    SceneComponent::SpriteRenderer(s) => {
+                        self.add_component(handle, s.clone());
+                    }
+                }
+            }
+            map.insert(obj.id, handle);
+        }
+        let root = *map.get(&root_id)?;
+        if let Some(pos) = position {
+            self.set_world_position(root, pos);
+        }
+        if let Some(rot) = rotation {
+            self.set_world_rotation(root, rot);
+        }
+        Some(root)
+    }
+
+    /// World matrices for the given handle bits    /// World matrices for the given handle bits, `None` when the object is missing or its
     /// hierarchy is inactive. Looks up the Transform column once for root objects.
     pub fn active_world_matrices(&self, handles: &[u64], out: &mut Vec<Option<Mat4>>) {
         out.clear();
@@ -952,5 +1021,48 @@ mod tests {
             Vec3::new(1.0, 2.0, 3.0)
         );
         assert!(world.object(extra).is_none());
+    }
+    #[test]
+    fn instantiate_prefab_builds_runtime_subtree() {
+        use fabr_scene::{Component, Material, MeshKind, MeshRenderer, MeshSource, Prefab, Scene};
+        let mut scene = Scene::new("p");
+        let root = scene.create_object("Crate", None);
+        {
+            let obj = scene.object_mut(root).unwrap();
+            obj.add_component(Component::MeshRenderer(MeshRenderer {
+                mesh: MeshSource::Primitive(MeshKind::Cube),
+                material: Material::default(),
+            }));
+            obj.transform_mut().position = Vec3::new(1.0, 2.0, 3.0);
+        }
+        let lid = scene.create_object("Lid", Some(root));
+        scene.object_mut(lid).unwrap().transform_mut().position = Vec3::new(0.0, 0.5, 0.0);
+        let prefab = Prefab::from_scene(&scene, root).unwrap();
+
+        let mut world = World::new();
+        let parent = world.create_object("Holder", None);
+        let inst = world
+            .instantiate_prefab(
+                &prefab,
+                Some(Vec3::new(10.0, 0.0, 0.0)),
+                Some(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)),
+                Some(parent),
+            )
+            .unwrap();
+        let obj = world.object(inst).unwrap();
+        assert_eq!(obj.name, "Crate");
+        assert_eq!(obj.parent, Some(parent));
+        assert!(world.has::<MeshRenderer>(inst));
+        assert_eq!(world.child_count(inst), 1);
+        let lid_handle = world.child_at(inst, 0).unwrap();
+        assert_eq!(world.object(lid_handle).unwrap().name, "Lid");
+        let world_pos = world.world_position(lid_handle).unwrap();
+        // parent at x=10, root rotated 90 deg about Y: local (0, 0.5, 0) stays vertical.
+        assert!(
+            (world_pos - Vec3::new(10.0, 0.5, 0.0)).length() < 1e-4,
+            "{world_pos:?}"
+        );
+        let fwd = world.world_rotation(inst).unwrap() * Vec3::Z;
+        assert!((fwd - Vec3::X).length() < 1e-4, "{fwd:?}");
     }
 }

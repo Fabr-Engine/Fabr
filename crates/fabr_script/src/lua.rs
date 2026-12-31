@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use mlua::{Function, Lua};
+use mlua::{Function, Lua, Table};
 
 use crate::runtime::{Op, Runtime};
 use crate::value::Value;
@@ -287,6 +287,39 @@ fn build_lua(runtime: &Runtime) -> mlua::Result<Lua> {
                 .map_err(rt_err)?;
             Ok(())
         })?,
+    )?;
+
+    let rt = runtime.clone();
+    fabr.set(
+        "instantiate_prefab",
+        lua.create_function(
+            move |_, (path, position, rotation): (String, Option<Table>, Option<Table>)| {
+                let vec_arg = |t: Option<Table>| -> mlua::Result<Value> {
+                    let Some(t) = t else {
+                        return Ok(Value::Nil);
+                    };
+                    let x: Option<f64> = t.get("x")?;
+                    let y: Option<f64> = t.get("y")?;
+                    let z: Option<f64> = t.get("z")?;
+                    Ok(match (x, y, z) {
+                        (Some(x), Some(y), Some(z)) => Value::Vec3([x as f32, y as f32, z as f32]),
+                        _ => Value::Nil,
+                    })
+                };
+                let position = vec_arg(position)?;
+                let rotation = vec_arg(rotation)?;
+                match rt
+                    .execute(
+                        Op::InstantiatePrefab,
+                        &[Value::Str(path), position, rotation],
+                    )
+                    .map_err(rt_err)?
+                {
+                    Value::Handle(h) => Ok(Some(h)),
+                    _ => Ok(None),
+                }
+            },
+        )?,
     )?;
 
     let rt = runtime.clone();

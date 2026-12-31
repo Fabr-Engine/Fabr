@@ -109,8 +109,8 @@ the Notes column.
 | Area | Status | Notes |
 |---|---|---|
 | Prefab asset (capture, `.prefab` save/load) | done | `fabr_scene::Prefab`, editor "Save as Prefab". |
-| `Object.Instantiate(prefab)` at runtime | partial | `Object.Instantiate` of an existing object exists; loading a `.prefab` file from script is missing. |
-| Prefab overrides and nested prefabs | partial | Instances are plain copies; no override tracking. |
+| `Object.Instantiate(prefab)` at runtime | done | `Object.Instantiate` of an existing object and `Object.InstantiatePrefab(path, position, rotation)` for `.prefab` files in Lua/C#/Rust; `World::instantiate_prefab`; cook copies `prefabs/`. Docs: `docs/sdk/prefabs.md`. |
+| Prefab overrides and nested prefabs | partial | Instances are plain copies; no override tracking; scripts on instantiated objects are not started. |
 | Prefab variants | missing | |
 
 ## Assets: mesh, texture, material, audio

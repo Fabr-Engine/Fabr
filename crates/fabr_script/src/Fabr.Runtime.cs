@@ -788,6 +788,17 @@ namespace Fabr
             return clone;
         }
 
+        public static GameObject InstantiatePrefab(string path) => InstantiatePrefab(path, null, null);
+
+        public static GameObject InstantiatePrefab(string path, Vector3 position, Vector3 rotation)
+        {
+            if (!Native.InstantiatePrefab(path, position, rotation, out ulong h))
+            {
+                return null;
+            }
+            return new GameObject(h);
+        }
+
         public static void Destroy(GameObject obj)
         {
             if (obj != null)
@@ -941,6 +952,31 @@ namespace Fabr
                 v = new Vector3();
             }
             Invoke(op, new[] { new FabrVal { kind = 4, num = h }, new FabrVal { kind = 3, x = v.x, y = v.y, z = v.z } });
+        }
+
+        internal static bool InstantiatePrefab(string path, Vector3 position, Vector3 rotation, out ulong handle)
+        {
+            IntPtr alloc = IntPtr.Zero;
+            try
+            {
+                FabrVal sv = Str(ref alloc, path);
+                FabrVal pv = position == null
+                    ? new FabrVal { kind = 0 }
+                    : new FabrVal { kind = 3, x = position.x, y = position.y, z = position.z };
+                FabrVal rv = rotation == null
+                    ? new FabrVal { kind = 0 }
+                    : new FabrVal { kind = 3, x = rotation.x, y = rotation.y, z = rotation.z };
+                FabrVal r = Invoke(58, new[] { sv, pv, rv });
+                handle = r.kind == 4 ? (ulong)r.num : 0UL;
+                return r.kind == 4;
+            }
+            finally
+            {
+                if (alloc != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(alloc);
+                }
+            }
         }
 
         internal static void Destroy(ulong h)
@@ -1167,6 +1203,18 @@ namespace Fabr
             return id;
         }
 
+        private static void Safe(Action action)
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[csharp exception] " + ex.GetType().Name + ": " + ex.Message);
+            }
+        }
+
         [UnmanagedCallersOnly]
         public static void Awake(long id, IntPtr host, ulong objectHandle)
         {
@@ -1175,7 +1223,7 @@ namespace Fabr
                 return;
             }
             Bind(host);
-            behaviour.Awake();
+            Safe(() => behaviour.Awake());
         }
 
         [UnmanagedCallersOnly]
@@ -1186,7 +1234,7 @@ namespace Fabr
                 return;
             }
             Bind(host);
-            behaviour.OnDestroy();
+            Safe(() => behaviour.OnDestroy());
         }
 
         [UnmanagedCallersOnly]
@@ -1198,7 +1246,7 @@ namespace Fabr
             }
             Bind(host);
             Time.Refresh();
-            behaviour.Start();
+            Safe(() => behaviour.Start());
         }
 
         [UnmanagedCallersOnly]
@@ -1210,7 +1258,7 @@ namespace Fabr
             }
             Bind(host);
             Time.Refresh();
-            behaviour.FixedUpdate();
+            Safe(() => behaviour.FixedUpdate());
         }
 
         [UnmanagedCallersOnly]
@@ -1224,11 +1272,11 @@ namespace Fabr
             var otherGo = new GameObject(other);
             if (entered != 0)
             {
-                behaviour.OnTriggerEnter(otherGo);
+                Safe(() => behaviour.OnTriggerEnter(otherGo));
             }
             else
             {
-                behaviour.OnTriggerExit(otherGo);
+                Safe(() => behaviour.OnTriggerExit(otherGo));
             }
         }
 
@@ -1241,7 +1289,7 @@ namespace Fabr
             }
             Bind(host);
             Time.Refresh();
-            behaviour.Update();
+            Safe(() => behaviour.Update());
         }
 
         [UnmanagedCallersOnly]

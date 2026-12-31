@@ -134,6 +134,25 @@ impl<'a> Context<'a> {
         let _ = self.call(Op::Destroy, &[Value::Handle(handle)]);
     }
 
+    /// Unity: `Object.Instantiate(prefabAsset, position, rotation)`; loads a `.prefab` file
+    /// and returns the new root handle.
+    pub fn instantiate_prefab(
+        &self,
+        path: &str,
+        position: Option<Vec3>,
+        rotation_euler: Option<Vec3>,
+    ) -> Option<u64> {
+        let position = position.map(vec3).unwrap_or(Value::Nil);
+        let rotation = rotation_euler.map(vec3).unwrap_or(Value::Nil);
+        match self.call(
+            Op::InstantiatePrefab,
+            &[Value::Str(path.to_owned()), position, rotation],
+        ) {
+            Ok(Value::Handle(h)) => Some(h),
+            _ => None,
+        }
+    }
+
     /// Unity: `Object.Instantiate(original)`; returns the clone root handle.
     pub fn instantiate(&self, handle: u64) -> Option<u64> {
         match self.call(Op::Instantiate, &[Value::Handle(handle)]) {

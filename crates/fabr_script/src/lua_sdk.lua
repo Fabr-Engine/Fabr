@@ -668,6 +668,13 @@ function Object.Instantiate(target, position, rotation)
   end
   return go
 end
+function Object.InstantiatePrefab(path, position, rotation)
+  local h = F.instantiate_prefab(path, position, rotation)
+  if h == nil then
+    return nil
+  end
+  return wrap_gameobject(h)
+end
 function Object.Destroy(target)
   F.destroy(target._h or target)
 end

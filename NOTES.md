@@ -88,3 +88,27 @@ Real Wayland display, vsync off, MAILBOX, 200 frames (1M) / 300 frames (10k), in
   10k 83 ms (was 158), 1M 1263 ms (was 7021). RSS 1M 742 MB (was 785). Cooked 1M scene
   94.7 MB vs 289.7 MB RON. 1M screenshot `/tmp/opencode/m16-1m.png` byte size matches the
   previous RON-loaded capture (228020 bytes).
+
+## Step 5 — Prefabs
+
+- `World::instantiate_prefab(prefab, position, rotation, parent)` creates a prefab subtree
+  (hierarchy, active flags, components) in the runtime world and applies world position /
+  Euler rotation to the root.
+- Op 58 `InstantiatePrefab`: Lua `Object.InstantiatePrefab(path, pos, rot)`, C#
+  `Object.InstantiatePrefab(...)`, Rust `Context::instantiate_prefab`.
+- `fabr_build::cook` copies the project's `prefabs/` directory into the package.
+- C# host fixes found by adding a 4th C# test:
+  - .NET allows one runtime per process: hostfxr runtime is now process-wide (`HostRuntime`
+    OnceLock) and every compiled behaviour assembly is loaded into it (multiple `.cs` scripts
+    now work in one scene).
+  - managed entry points and assembly loads are serialised with a global call lock (the
+    managed `ScriptHost.Native` statics are process-wide).
+  - behaviour hook calls are wrapped in try/catch and logged as `[csharp exception] ...`.
+  - **Blocker (pre-existing):** a C# `NullReferenceException` (hardware SIGSEGV handled by
+    CoreCLR) kills the process in the embedded hostfxr host; explicit `throw new Exception` is
+    caught and logged. Not fixed here; noted for follow-up.
+- Tests: `instantiate_prefab_builds_runtime_subtree` (fabr_world), `lua_object_instantiate_prefab`,
+  `csharp_object_instantiate_prefab` (fabr_script), `cooks_prefab_directory` (fabr_build).
+  Workspace 88 passed, clippy/fmt clean.
+- Docs: `docs/sdk/prefabs.md`; API coverage updated.
+- Benchmarks: **10k 0.802 ms** (prev 0.794, +1.0%), **1M 14.58 ms** (prev 14.59). No regression.

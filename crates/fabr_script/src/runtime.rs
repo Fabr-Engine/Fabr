@@ -79,6 +79,7 @@ pub enum Op {
     GetAxisRaw = 55,
     AnyKey = 56,
     AnyKeyDown = 57,
+    InstantiatePrefab = 58,
 }
 
 impl Op {
@@ -141,6 +142,7 @@ impl Op {
             55 => Op::GetAxisRaw,
             56 => Op::AnyKey,
             57 => Op::AnyKeyDown,
+            58 => Op::InstantiatePrefab,
             _ => return None,
         })
     }
@@ -651,6 +653,27 @@ impl RuntimeState {
             }
             Op::AnyKey => Ok(Value::Bool(self.input.any_key())),
             Op::AnyKeyDown => Ok(Value::Bool(self.input.any_key_down())),
+            Op::InstantiatePrefab => {
+                let path = self.arg_str(args, 0)?;
+                let position = match args.get(1) {
+                    Some(Value::Vec3(v)) => Some(Vec3::from_array(*v)),
+                    _ => None,
+                };
+                let rotation = match args.get(2) {
+                    Some(Value::Vec3(v)) => {
+                        let mut t = Transform::default();
+                        t.set_euler_degrees(Vec3::from_array(*v));
+                        Some(t.rotation)
+                    }
+                    _ => None,
+                };
+                let prefab = fabr_scene::Prefab::load(Path::new(&path))?;
+                Ok(self
+                    .world
+                    .instantiate_prefab(&prefab, position, rotation, None)
+                    .map(|h| Value::Handle(h.bits()))
+                    .unwrap_or(Value::Nil))
+            }
             Op::AudioStop => {
                 let handle = self.arg_handle(args, 0)?;
                 let _ = self.object(handle)?;

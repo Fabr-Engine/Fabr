@@ -192,6 +192,22 @@ pub fn cook(source_root: &Path, scene_path: &Path, out_dir: &Path) -> Result<Coo
             bytes,
         });
     }
+    // Prefabs are loaded by path from scripts, so the whole prefabs/ directory is cooked.
+    let prefab_dir = source_root.join("prefabs");
+    if prefab_dir.is_dir() {
+        for entry in std::fs::read_dir(&prefab_dir)
+            .map_err(|e| format!("read {}: {e}", prefab_dir.display()))?
+            .flatten()
+        {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let rel = format!("prefabs/{name}");
+            if entry.path().is_file() {
+                let bytes = copy_into(source_root, out_dir, &rel)?;
+                files.push(CookedFile { path: rel, bytes });
+            }
+        }
+    }
     files.sort_by(|a, b| a.path.cmp(&b.path));
 
     let runtimes = required_runtimes(&scene);
@@ -416,6 +432,29 @@ mod tests {
         assert!(required_runtimes(&scene).is_empty());
         assert!(player_features(&[]).is_empty());
     }
+    #[test]
+    fn cooks_prefab_directory() {
+        let root = temp_root("cook-prefab");
+        let mut scene = Scene::new("p");
+        scene.create_object("Cube", None);
+        let scene_path = root.join("p.ember");
+        scene.save(&scene_path).unwrap();
+        let prefab_dir = root.join("prefabs");
+        std::fs::create_dir_all(&prefab_dir).unwrap();
+        std::fs::write(
+            prefab_dir.join("crate.prefab"),
+            b"(name:\"Crate\",objects:[])",
+        )
+        .unwrap();
+        let out = temp_root("cook-prefab-out");
+        let report = cook(&root, &scene_path, &out).unwrap();
+        let paths: Vec<&str> = report.files.iter().map(|f| f.path.as_str()).collect();
+        assert!(paths.contains(&"prefabs/crate.prefab"), "{paths:?}");
+        assert!(out.join("prefabs/crate.prefab").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
     #[test]
     fn cooked_scene_is_compact_binary() {
         let root = temp_root("cook-bin");
