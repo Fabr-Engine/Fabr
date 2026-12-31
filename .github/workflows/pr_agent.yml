@@ -22,13 +22,13 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Install PR-Agent
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "pr-agent==0.51.0"
+          python -m pip install "pr-agent[github]==0.51.0"
       - name: Start Kado API proxy
         run: |
           nohup python .github/scripts/kado_proxy.py >"$RUNNER_TEMP/kado-proxy.log" 2>&1 &
