@@ -48,8 +48,9 @@ let crate_handle = ctx.instantiate_prefab(
 
 - Prefab instances are plain copies: no override tracking, no nested prefab references, no
   prefab variants.
-- `ScriptComponent`s on instantiated objects are not started: the script engine only runs
-  scripts declared in the scene document at load time.
+- `ScriptComponent`s on prefab roots/children are stored in the runtime world and started by
+  the script engine on the frame after instantiation (`Awake`, `OnEnable`, `Start`, then
+  `Update`), like scene scripts; destroying the instance runs `OnDisable`/`OnDestroy`.
 - Prefab files are RON text (not the binary scene format); the binary scene encoder only
   covers `.ember` scenes.
 

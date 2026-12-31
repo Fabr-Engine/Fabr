@@ -12,7 +12,7 @@ use fabr_core::Handle;
 use fabr_math::{EulerRot, Quat, Vec3};
 use fabr_scene::{
     AudioListener, AudioSource, BoxCollider, Camera, Light, MeshKind, MeshRenderer, MeshSource,
-    Rigidbody, ShaderKind, SphereCollider, SpriteRenderer, Transform,
+    Rigidbody, ScriptComponent, ShaderKind, SphereCollider, SpriteRenderer, Transform,
 };
 use fabr_world::{World, WorldObject};
 
@@ -125,6 +125,7 @@ pub enum Op {
     GetQueryHitPoint = 101,
     GetQueryHitNormal = 102,
     GetQueryHitDistance = 103,
+    SetScript = 104,
 }
 
 impl Op {
@@ -233,6 +234,7 @@ impl Op {
             101 => Op::GetQueryHitPoint,
             102 => Op::GetQueryHitNormal,
             103 => Op::GetQueryHitDistance,
+            104 => Op::SetScript,
             _ => return None,
         })
     }
@@ -842,6 +844,23 @@ impl RuntimeState {
                     .ok_or_else(|| format!("GetAxisRaw: unknown axis {name}"))?;
                 Ok(Value::Num(f64::from(value)))
             }
+            Op::SetScript => {
+                let handle = self.arg_handle(args, 0)?;
+                let path = self.arg_str(args, 1)?;
+                let h = self.object(handle)?;
+                if let Some(script) = self.world.get_mut::<ScriptComponent>(h) {
+                    script.script = path;
+                    self.world.note_hierarchy_change();
+                } else if self
+                    .world
+                    .add_component(h, ScriptComponent { script: path })
+                {
+                    self.world.note_hierarchy_change();
+                } else {
+                    return Err("SetScript: could not attach script".to_owned());
+                }
+                Ok(Value::Bool(true))
+            }
             Op::GetQueryHitPoint => {
                 let index = args.first().and_then(Value::as_f64).unwrap_or(0.0).max(0.0) as usize;
                 let hit = self
@@ -1409,7 +1428,13 @@ impl RuntimeState {
             "AudioSource" => self.world.add_component(handle, AudioSource::default()),
             "AudioListener" => self.world.add_component(handle, AudioListener),
             "SpriteRenderer" => self.world.add_component(handle, SpriteRenderer::default()),
-            "Transform" | "Script" => false,
+            "Script" => self.world.add_component(
+                handle,
+                ScriptComponent {
+                    script: String::new(),
+                },
+            ),
+            "Transform" => false,
             other => return Err(format!("unknown component {other}")),
         })
     }
@@ -1441,6 +1466,10 @@ impl RuntimeState {
                 .world
                 .remove_component::<SpriteRenderer>(handle)
                 .is_some(),
+            "Script" => self
+                .world
+                .remove_component::<ScriptComponent>(handle)
+                .is_some(),
             "Transform" => false,
             other => return Err(format!("unknown component {other}")),
         })
@@ -1458,7 +1487,7 @@ impl RuntimeState {
             "AudioSource" => self.world.has::<AudioSource>(handle),
             "AudioListener" => self.world.has::<AudioListener>(handle),
             "SpriteRenderer" => self.world.has::<SpriteRenderer>(handle),
-            "Script" => false,
+            "Script" => self.world.has::<ScriptComponent>(handle),
             other => return Err(format!("unknown component {other}")),
         })
     }

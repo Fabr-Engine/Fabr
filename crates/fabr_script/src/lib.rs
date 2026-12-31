@@ -2822,4 +2822,117 @@ public class Queries : FabrBehaviour
         assert!(logs.contains(&"cs overlap 1 Near".to_owned()), "{logs:?}");
         let _ = std::fs::remove_file(&cs_path);
     }
+    #[test]
+    fn lua_scripts_start_on_instantiated_prefabs_and_added_components() {
+        use fabr_scene::{Material, MeshKind, MeshRenderer, MeshSource, Prefab};
+        let dir = std::env::temp_dir().join(format!("fabr-script-dyn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let crate_lua = dir.join("crate.lua");
+        std::fs::write(
+            &crate_lua,
+            r#"
+function Awake() Debug.Log("crate awake") end
+function Start() Debug.Log("crate start") end
+function Update() Debug.Log("crate update") end
+function OnDestroy() Debug.Log("crate destroy") end
+"#,
+        )
+        .unwrap();
+        let dyn_lua = dir.join("dyn.lua");
+        std::fs::write(
+            &dyn_lua,
+            r#"
+function Awake() Debug.Log("dyn awake") end
+function Update() Debug.Log("dyn update") end
+function OnDestroy() Debug.Log("dyn destroy") end
+"#,
+        )
+        .unwrap();
+        let mut prefab_scene = Scene::new("p");
+        let root = prefab_scene.create_object("Crate", None);
+        {
+            let obj = prefab_scene.object_mut(root).unwrap();
+            obj.add_component(Component::MeshRenderer(MeshRenderer {
+                mesh: MeshSource::Primitive(MeshKind::Cube),
+                material: Material::default(),
+            }));
+            obj.add_component(Component::Script(ScriptComponent {
+                script: crate_lua.to_string_lossy().into_owned(),
+            }));
+        }
+        let prefab = Prefab::from_scene(&prefab_scene, root).unwrap();
+        let prefab_path = dir.join("crate.prefab");
+        prefab.save(&prefab_path).unwrap();
+
+        let spawner = temp_script(
+            "spawner.lua",
+            &format!(
+                r#"
+local spawned = false
+function Update()
+  if not spawned then
+    spawned = true
+    local crate = Object.InstantiatePrefab("{prefab}", Vector3(2, 0, 0), Vector3(0, 0, 0))
+    Debug.Log("spawner crate " .. crate.name)
+    local cube = GameObject.CreatePrimitive("Cube")
+    cube.name = "Dynamic"
+    cube:SetScript("{dyn}")
+  end
+  if Input.GetKeyDown(KeyCode.X) then
+    local crate = GameObject.Find("Crate")
+    if crate then Object.Destroy(crate) end
+  end
+  if Input.GetKeyDown(KeyCode.Y) then
+    local cube = GameObject.Find("Dynamic")
+    if cube then cube:RemoveComponent("Script") end
+  end
+end
+"#,
+                prefab = prefab_path.display(),
+                dyn = dyn_lua.display(),
+            ),
+        );
+        let scene = scripted_scene(&spawner);
+        let mut engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        engine.update(0.02);
+        let logs = engine.logs();
+        assert!(logs.contains(&"spawner crate Crate".to_owned()), "{logs:?}");
+        assert!(
+            !logs.contains(&"crate awake".to_owned()),
+            "starts on the next frame: {logs:?}"
+        );
+        engine.update(0.02);
+        let logs = engine.logs();
+        for line in [
+            "crate awake",
+            "crate start",
+            "crate update",
+            "dyn awake",
+            "dyn update",
+        ] {
+            assert!(
+                logs.contains(&line.to_owned()),
+                "missing {line:?} in {logs:?}"
+            );
+        }
+        assert_eq!(engine.script_count(), 3, "spawner + crate + dynamic");
+        // Destroying the prefab instance runs OnDestroy.
+        engine.runtime().input_press(120);
+        engine.update(0.02);
+        let logs = engine.logs();
+        assert!(logs.contains(&"crate destroy".to_owned()), "{logs:?}");
+        assert_eq!(engine.script_count(), 2);
+        engine.runtime().input_release(120);
+        // Removing the Script component runs OnDestroy and drops the instance.
+        engine.runtime().input_press(121);
+        engine.update(0.02);
+        engine.update(0.02);
+        let logs = engine.logs();
+        assert!(logs.contains(&"dyn destroy".to_owned()), "{logs:?}");
+        assert_eq!(engine.script_count(), 1);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let _ = std::fs::remove_file(&spawner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

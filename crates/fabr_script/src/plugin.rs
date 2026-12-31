@@ -489,6 +489,18 @@ impl<'a> Context<'a> {
         matches!(self.call(Op::AnyKeyDown, &[]), Ok(Value::Bool(true)))
     }
 
+    /// Attaches (or replaces) a `ScriptComponent` with `path` on the object; the script starts
+    /// on the next engine frame (`Awake`, `OnEnable`, `Start`).
+    pub fn set_script(&self, handle: u64, path: &str) -> bool {
+        matches!(
+            self.call(
+                Op::SetScript,
+                &[Value::Handle(handle), Value::Str(path.to_owned())]
+            ),
+            Ok(Value::Bool(true))
+        )
+    }
+
     /// Unity: `MeshRenderer.mesh` by primitive name ("Cube", "Sphere", "Plane") or asset path.
     pub fn set_mesh(&self, handle: u64, mesh: &str) {
         let _ = self.call(

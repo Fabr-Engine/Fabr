@@ -78,6 +78,12 @@ callbacks). Timer waits use scaled frame time (`timeScale = 0` freezes them).
 
 ## Activation
 
+Scripts added at runtime (`Object.InstantiatePrefab` of a prefab with a `ScriptComponent`,
+`gameObject:SetScript(path)`, `AddComponent("Script")` + `SetScript`) are discovered when the
+world's structure revision changes; they start on the next engine frame with the normal
+`Awake` → `OnEnable` → `Start` sequence. Removing the `Script` component runs
+`OnDisable`/`OnDestroy` and drops the instance on the next frame.
+
 An instance whose object is inactive (`SetActive(false)`, or any ancestor inactive) does not
 run `Awake`, `OnEnable`, `Start`, `FixedUpdate`, `Update`, `LateUpdate` or trigger hooks.
 Activating runs `Awake` (first time only), `OnEnable`, `Start` (first time only); deactivating

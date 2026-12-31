@@ -267,3 +267,21 @@ Real Wayland display, vsync off, MAILBOX, 200 frames (1M) / 300 frames (10k), in
 - Docs: `docs/sdk/physics.md`; API coverage updated. Layers are not persisted in scene files.
 - Benchmark note: machine still busy (load average ~5, LabyMod/Minecraft running); will re-run
   benchmarks when idle.
+
+## Coverage follow-up 7 — Scripts on prefab instances and runtime-added components
+
+- `fabr_world`: `ScriptComponent` is now a runtime world column (`impl Component`); `from_scene`,
+  `instantiate` and `instantiate_prefab` carry it. World stores script paths so scripts survive
+  prefab instantiation and cloning.
+- `ScriptEngine`: `discover_scripts()` scans the world for `ScriptComponent` when
+  `World::revision` changes (skipped entirely when the world has no script column, so
+  1M-cube scenes are unaffected), starts new scripts through the normal load path and drops
+  instances whose component was removed or whose path changed (running
+  `OnDisable`/`OnDestroy`). `new()` now uses the same discovery path.
+- Ops: `SetScript(handle, path)` (104) attaches/replaces a script; `AddComponent("Script")`,
+  `RemoveComponent("Script")`, `HasComponent("Script")` work. Lua `gameObject:SetScript(path)`,
+  C# `gameObject.SetScript(path)`, Rust `ctx.set_script`.
+- Tests: `lua_scripts_start_on_instantiated_prefabs_and_added_components` (prefab script starts
+  next frame, Awake/Start/Update, destroy -> OnDestroy, RemoveComponent("Script") -> OnDestroy);
+  prefab world test asserts `ScriptComponent` carried. 113 tests pass, clippy/fmt clean.
+- Docs: prefabs/lifecycle/gameobjects updated.

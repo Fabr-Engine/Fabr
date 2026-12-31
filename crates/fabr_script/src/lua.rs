@@ -448,6 +448,13 @@ fn build_lua(runtime: &Runtime) -> mlua::Result<Lua> {
     )?;
     let rt = runtime.clone();
     fabr.set(
+        "set_script",
+        lua.create_function(move |_, (h, path): (u64, String)| -> mlua::Result<bool> {
+            bool_ret(&rt, Op::SetScript, &[Value::Handle(h), Value::Str(path)])
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
         "set_layer",
         lua.create_function(move |_, (h, layer): (u64, f64)| -> mlua::Result<()> {
             rt.execute(Op::SetLayer, &[Value::Handle(h), Value::Num(layer)])

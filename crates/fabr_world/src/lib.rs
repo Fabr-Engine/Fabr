@@ -7,7 +7,8 @@ use fabr_core::{Handle, Slab};
 use fabr_math::{Mat4, Quat, Vec3};
 use fabr_scene::{
     AudioListener, AudioSource, BoxCollider, Camera, Component as SceneComponent, Light,
-    MeshRenderer, ObjectId, Rigidbody, Scene, SphereCollider, SpriteRenderer, Transform,
+    MeshRenderer, ObjectId, Rigidbody, Scene, ScriptComponent, SphereCollider, SpriteRenderer,
+    Transform,
 };
 
 /// Marker for component types stored in the world's `SoA` columns.
@@ -44,6 +45,9 @@ impl Component for AudioListener {
 }
 impl Component for SpriteRenderer {
     const NAME: &'static str = "SpriteRenderer";
+}
+impl Component for ScriptComponent {
+    const NAME: &'static str = "Script";
 }
 
 #[derive(Clone, Debug)]
@@ -381,7 +385,9 @@ impl World {
                         SceneComponent::Light(l) => {
                             world.add_component(handle, l.clone());
                         }
-                        SceneComponent::Script(_) => {}
+                        SceneComponent::Script(s) => {
+                            world.add_component(handle, s.clone());
+                        }
                         SceneComponent::Rigidbody(r) => {
                             world.add_component(handle, r.clone());
                         }
@@ -427,7 +433,9 @@ impl World {
                             SceneComponent::Light(l) => {
                                 world.add_component(handle, l.clone());
                             }
-                            SceneComponent::Script(_) => {}
+                            SceneComponent::Script(s) => {
+                                world.add_component(handle, s.clone());
+                            }
                             SceneComponent::Rigidbody(r) => {
                                 world.add_component(handle, r.clone());
                             }
@@ -543,7 +551,9 @@ impl World {
                     SceneComponent::Light(l) => {
                         self.add_component(handle, l.clone());
                     }
-                    SceneComponent::Script(_) => {}
+                    SceneComponent::Script(s) => {
+                        self.add_component(handle, s.clone());
+                    }
                     SceneComponent::Rigidbody(r) => {
                         self.add_component(handle, r.clone());
                     }
@@ -1042,7 +1052,9 @@ mod tests {
     }
     #[test]
     fn instantiate_prefab_builds_runtime_subtree() {
-        use fabr_scene::{Component, Material, MeshKind, MeshRenderer, MeshSource, Prefab, Scene};
+        use fabr_scene::{
+            Component, Material, MeshKind, MeshRenderer, MeshSource, Prefab, Scene, ScriptComponent,
+        };
         let mut scene = Scene::new("p");
         let root = scene.create_object("Crate", None);
         {
@@ -1050,6 +1062,9 @@ mod tests {
             obj.add_component(Component::MeshRenderer(MeshRenderer {
                 mesh: MeshSource::Primitive(MeshKind::Cube),
                 material: Material::default(),
+            }));
+            obj.add_component(Component::Script(ScriptComponent {
+                script: "assets/scripts/spin.lua".into(),
             }));
             obj.transform_mut().position = Vec3::new(1.0, 2.0, 3.0);
         }
@@ -1071,6 +1086,13 @@ mod tests {
         assert_eq!(obj.name, "Crate");
         assert_eq!(obj.parent, Some(parent));
         assert!(world.has::<MeshRenderer>(inst));
+        assert_eq!(
+            world
+                .get::<ScriptComponent>(inst)
+                .map(|s| s.script.as_str()),
+            Some("assets/scripts/spin.lua"),
+            "prefab scripts are carried into the runtime world"
+        );
         assert_eq!(world.child_count(inst), 1);
         let lid_handle = world.child_at(inst, 0).unwrap();
         assert_eq!(world.object(lid_handle).unwrap().name, "Lid");

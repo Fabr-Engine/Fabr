@@ -591,6 +591,12 @@ namespace Fabr
 
         public void SetActive(bool value) => Native.VoidBool(22, handle, value);
 
+        public bool SetScript(string path)
+        {
+            Native.VoidStr(104, handle, path);
+            return true;
+        }
+
         public static GameObject Find(string name)
         {
             return Native.Find(name, out ulong h) ? new GameObject(h) : null;

@@ -26,7 +26,13 @@ MeshCollider, Fabr has none so a Plane gets no collider).
 `GameObject.Find` returns the first **active** object with that name (`activeSelf` true and
 every ancestor active), like Unity. `AddComponent` accepts `MeshRenderer`, `Camera`, `Light`,
 `Rigidbody`, `BoxCollider`, `SphereCollider`, `AudioSource`, `AudioListener`,
-`SpriteRenderer`. `Transform` and `Script` cannot be added or removed at runtime.
+`SpriteRenderer` and `Script` (empty script path; use `SetScript(path)` to attach a script
+that runs). `RemoveComponent("Script")` stops the script (`OnDisable`/`OnDestroy`) on the next
+frame. `Transform` cannot be added or removed at runtime.
+
+`gameObject:SetScript(path)` / `gameObject.SetScript(path)` / `ctx.set_script(handle, path)`
+attaches a `.lua`, `.cs` or cdylib script to an object created at runtime; the script engine
+discovers it on the next frame and runs `Awake`, `OnEnable`, `Start`, then `Update`.
 
 ```lua
 local cube = GameObject.CreatePrimitive("Cube")

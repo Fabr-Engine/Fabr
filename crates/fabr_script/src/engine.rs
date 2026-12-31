@@ -2,7 +2,7 @@
 //! Start/Update hooks, hot-reloading Lua files and Rust cdylibs when they change.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use fabr_core::Handle;
 use fabr_physics::{CollisionEvent, CollisionKind, PhysicsWorld, TriggerEvent, TriggerKind};
@@ -49,6 +49,7 @@ pub struct ScriptEngine {
     physics: PhysicsWorld,
     accumulator: f32,
     errors: Vec<String>,
+    script_scan_revision: u64,
 }
 
 fn is_plugin_extension(path: &std::path::Path) -> bool {
@@ -60,84 +61,123 @@ fn is_plugin_extension(path: &std::path::Path) -> bool {
 
 impl ScriptEngine {
     pub fn new(scene: &Scene) -> Self {
-        let (world, map) = World::from_scene(scene);
+        let (world, _map) = World::from_scene(scene);
         let runtime = Runtime::new(world);
-        let mut instances = Vec::new();
-        #[cfg(feature = "rust")]
-        let mut plugins: HashMap<PathBuf, RustPlugin> = HashMap::new();
-        let mut cs_plugins: HashMap<PathBuf, CsPlugin> = HashMap::new();
-        let mut errors = Vec::new();
-        for obj in &scene.objects {
-            let Some(script) = obj.get::<ScriptComponent>() else {
-                continue;
+        let mut engine = Self {
+            runtime,
+            instances: Vec::new(),
+            #[cfg(feature = "rust")]
+            plugins: HashMap::new(),
+            cs_plugins: HashMap::new(),
+            physics: PhysicsWorld::new(),
+            accumulator: 0.0,
+            errors: Vec::new(),
+            script_scan_revision: u64::MAX,
+        };
+        engine.discover_scripts();
+        engine.refresh_lifecycle();
+        engine.auto_play_audio();
+        engine
+    }
+
+    fn load_host(&mut self, object: u64, path: &Path, name: &str) -> Result<Host, String> {
+        let _ = name;
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("lua") => {
+                #[cfg(feature = "lua")]
+                {
+                    LuaBehaviour::load(&self.runtime, object, path)
+                        .map(Host::Lua)
+                        .map_err(|e| e.to_string())
+                }
+                #[cfg(not(feature = "lua"))]
+                {
+                    let _ = name;
+                    Err("Lua runtime not included in this build".to_owned())
+                }
+            }
+            Some(_) if is_plugin_extension(path) => {
+                #[cfg(feature = "rust")]
+                {
+                    if !self.plugins.contains_key(path) {
+                        let plugin = RustPlugin::load(path)?;
+                        self.plugins.insert(path.to_owned(), plugin);
+                    }
+                    let plugin = self.plugins.get(path).expect("just inserted");
+                    let id = plugin.create(&self.runtime, object);
+                    Ok(Host::Rust { id })
+                }
+                #[cfg(not(feature = "rust"))]
+                {
+                    let _ = name;
+                    Err("Rust gameplay runtime not included in this build".to_owned())
+                }
+            }
+            Some("cs") => {
+                if !self.cs_plugins.contains_key(path) {
+                    let plugin = CsPlugin::load(path)?;
+                    self.cs_plugins.insert(path.to_owned(), plugin);
+                }
+                let plugin = self.cs_plugins.get(path).expect("just inserted");
+                let id = plugin.create(&self.runtime, object);
+                Ok(Host::Cs { id })
+            }
+            Some(ext) => Err(format!("no script host for .{ext}")),
+            None => Err("script path has no extension".to_owned()),
+        }
+    }
+
+    /// Scans the runtime world for `ScriptComponent`s when its structure changed: starts
+    /// scripts on objects created at runtime (prefab instances, `SetScript`, added
+    /// components) and stops instances whose component was removed or whose path changed.
+    fn discover_scripts(&mut self) {
+        let (revision, found) = self.runtime.with_state(|s| {
+            let found: Vec<(u64, String, String)> = if s.world.has_column::<ScriptComponent>() {
+                s.world
+                    .objects()
+                    .filter_map(|(h, o)| {
+                        let script = s.world.get::<ScriptComponent>(h)?;
+                        if script.script.trim().is_empty() {
+                            return None;
+                        }
+                        Some((h.bits(), o.name.clone(), script.script.clone()))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
             };
-            if script.script.trim().is_empty() {
+            (s.world.revision(), found)
+        });
+        if revision == self.script_scan_revision {
+            return;
+        }
+        self.script_scan_revision = revision;
+        let mut index = 0;
+        while index < self.instances.len() {
+            let object = self.instances[index].object;
+            let path = self.instances[index].path.to_string_lossy().into_owned();
+            let keep = found
+                .iter()
+                .any(|(h, _, script)| *h == object && *script == path);
+            if keep {
+                index += 1;
+            } else {
+                self.drop_instance(index);
+            }
+        }
+        for (object, name, script) in found {
+            if self
+                .instances
+                .iter()
+                .any(|instance| instance.object == object)
+            {
                 continue;
             }
-            let Some(handle) = map.get(&obj.id) else {
-                continue;
-            };
-            let object = handle.bits();
-            let path = PathBuf::from(&script.script);
-            let host = match path.extension().and_then(|e| e.to_str()) {
-                Some("lua") => {
-                    #[cfg(feature = "lua")]
-                    {
-                        LuaBehaviour::load(&runtime, object, &path)
-                            .map(Host::Lua)
-                            .map_err(|e| e.to_string())
-                    }
-                    #[cfg(not(feature = "lua"))]
-                    {
-                        Err("Lua runtime not included in this build".to_owned())
-                    }
-                }
-                Some(_) if is_plugin_extension(&path) => {
-                    #[cfg(feature = "rust")]
-                    {
-                        if !plugins.contains_key(&path) {
-                            match RustPlugin::load(&path) {
-                                Ok(plugin) => {
-                                    plugins.insert(path.clone(), plugin);
-                                }
-                                Err(err) => {
-                                    errors.push(format!("{}: {err}", obj.name));
-                                    continue;
-                                }
-                            }
-                        }
-                        let plugin = plugins.get(&path).expect("just inserted");
-                        let id = plugin.create(&runtime, object);
-                        Ok(Host::Rust { id })
-                    }
-                    #[cfg(not(feature = "rust"))]
-                    {
-                        Err("Rust gameplay runtime not included in this build".to_owned())
-                    }
-                }
-                Some("cs") => {
-                    if !cs_plugins.contains_key(&path) {
-                        match CsPlugin::load(&path) {
-                            Ok(plugin) => {
-                                cs_plugins.insert(path.clone(), plugin);
-                            }
-                            Err(err) => {
-                                errors.push(format!("{}: {err}", obj.name));
-                                continue;
-                            }
-                        }
-                    }
-                    let plugin = cs_plugins.get(&path).expect("just inserted");
-                    let id = plugin.create(&runtime, object);
-                    Ok(Host::Cs { id })
-                }
-                Some(ext) => Err(format!("no script host for .{ext}")),
-                None => Err("script path has no extension".to_owned()),
-            };
-            match host {
-                Ok(host) => instances.push(Instance {
+            let path = PathBuf::from(&script);
+            match self.load_host(object, &path, &name) {
+                Ok(host) => self.instances.push(Instance {
                     object,
-                    name: obj.name.clone(),
+                    name,
                     path,
                     host,
                     error: None,
@@ -146,24 +186,43 @@ impl ScriptEngine {
                     started: false,
                 }),
                 Err(err) => {
-                    let msg = format!("{} [{}]: {err}", obj.name, path.display());
-                    errors.push(msg);
+                    let msg = format!("{} [{}]: {err}", name, path.display());
+                    self.errors.push(msg);
                 }
             }
         }
-        let mut engine = Self {
-            runtime,
-            instances,
+    }
+
+    fn drop_instance(&mut self, index: usize) {
+        if self.instances[index].enabled_active {
+            self.instances[index].enabled_active = false;
+            self.call_on_disable(index);
+        }
+        let runtime = self.runtime.clone();
+        let object = self.instances[index].object;
+        let result: Result<(), String> = match &self.instances[index].host {
+            #[cfg(feature = "lua")]
+            Host::Lua(lua) => lua.on_destroy(),
             #[cfg(feature = "rust")]
-            plugins,
-            cs_plugins,
-            physics: PhysicsWorld::new(),
-            accumulator: 0.0,
-            errors,
+            Host::Rust { id } => {
+                if let Some(plugin) = self.plugins.get(&self.instances[index].path) {
+                    plugin.on_destroy(&runtime, *id, object);
+                    plugin.destroy(*id);
+                }
+                Ok(())
+            }
+            Host::Cs { id } => {
+                if let Some(plugin) = self.cs_plugins.get(&self.instances[index].path) {
+                    plugin.on_destroy(&runtime, *id, object);
+                    plugin.destroy(*id);
+                }
+                Ok(())
+            }
         };
-        engine.refresh_lifecycle();
-        engine.auto_play_audio();
-        engine
+        if let Err(err) = result {
+            self.record_error(index, err);
+        }
+        self.instances.remove(index);
     }
 
     fn auto_play_audio(&mut self) {
@@ -732,6 +791,7 @@ impl ScriptEngine {
     /// Advances the frame clock, runs physics on the fixed timestep (`FixedUpdate` + trigger
     /// events) and then runs Update hooks, reloading changed scripts.
     pub fn update(&mut self, dt: f32) {
+        self.discover_scripts();
         self.refresh_lifecycle();
         // Unity: maximumDeltaTime (default 0.3333 s) clamps the unscaled frame delta.
         let max_dt = self

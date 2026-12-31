@@ -791,6 +791,8 @@ gameobject_mt.__index = function(self, key)
     return F.get_active_in_hierarchy(h)
   elseif key == "SetActive" then
     return function(self, active) F.set_active(self._h, not not active) end
+  elseif key == "SetScript" then
+    return function(self, path) return F.set_script(self._h, path) end
   elseif key == "AddComponent" then
     return function(self, name) return F.add_component(self._h, name) end
   elseif key == "RemoveComponent" then
