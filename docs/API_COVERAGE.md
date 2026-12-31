@@ -131,13 +131,13 @@ the Notes column.
 
 | Area | Status | Notes |
 |---|---|---|
-| `Camera` (perspective, orthographic, FOV, clip planes) | done | Scene component; first active camera in the world is used. |
+| `Camera` (perspective, orthographic, FOV, clip planes) | done | Scene component; first active camera in the world is used. Script access: `Camera.main`, `fieldOfView`, `orthographic` (Lua/C#/Rust). Docs: `docs/sdk/assets.md`. |
 | `MeshRenderer` / `MeshFilter` | done | `MeshRenderer.mesh` is a primitive or asset path. |
 | `SpriteRenderer` | done | Texture, colour, size; orthographic camera. |
-| `Light` (Directional, Point) | partial | Directional lights render with a 4096² shadow map; point lights are stored but not shaded. Shadows have a fixed 80×80 m footprint. |
+| `Light` (Directional, Point) | partial | Directional lights render with a 4096² shadow map; point lights are stored but not shaded. Script access: `color`, `intensity`. Shadows have a fixed 80×80 m footprint. |
 | Shadows | done | Directional shadow map, PCF, GPU culling of casters. |
 | Post-processing | partial | Built-in ACES tonemap + gamma HDR pipeline; no volume framework or user post effects. |
-| `Camera.main` / `Camera.current` | missing | Cameras are found by component query. |
+| `Camera.main` / `Camera.current` | partial | `Camera.main` returns the first active camera; no `Camera.current` and no tag lookup. |
 | `RenderSettings` (skybox, fog, ambient) | missing | Fixed clear colour and ambient. |
 | `LineRenderer` / `TrailRenderer` | missing | |
 | `SkinnedMeshRenderer` | missing | |

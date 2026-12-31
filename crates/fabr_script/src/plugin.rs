@@ -536,6 +536,61 @@ impl<'a> Context<'a> {
         );
     }
 
+    /// Unity: `Camera.main` (first active object with a `Camera` component).
+    pub fn camera_main(&self) -> Option<u64> {
+        match self.call(Op::FindCamera, &[]) {
+            Ok(Value::Handle(h)) => Some(h),
+            _ => None,
+        }
+    }
+
+    pub fn set_camera_fov(&self, handle: u64, fov: f32) {
+        let _ = self.call(
+            Op::SetCameraFieldOfView,
+            &[Value::Handle(handle), Value::Num(f64::from(fov))],
+        );
+    }
+
+    pub fn camera_fov(&self, handle: u64) -> f32 {
+        self.num(Op::GetCameraFieldOfView, &[Value::Handle(handle)]) as f32
+    }
+
+    pub fn set_camera_orthographic(&self, handle: u64, orthographic: bool) {
+        let _ = self.call(
+            Op::SetCameraOrthographic,
+            &[Value::Handle(handle), Value::Bool(orthographic)],
+        );
+    }
+
+    pub fn camera_orthographic(&self, handle: u64) -> bool {
+        matches!(
+            self.call(Op::GetCameraOrthographic, &[Value::Handle(handle)]),
+            Ok(Value::Bool(true))
+        )
+    }
+
+    pub fn set_light_color(&self, handle: u64, color: Vec3) {
+        let _ = self.call(Op::SetLightColor, &[Value::Handle(handle), vec3(color)]);
+    }
+
+    pub fn light_color(&self, handle: u64) -> Vec3 {
+        match self.call(Op::GetLightColor, &[Value::Handle(handle)]) {
+            Ok(Value::Vec3(v)) => Vec3::from_array(v),
+            _ => Vec3::ONE,
+        }
+    }
+
+    pub fn set_light_intensity(&self, handle: u64, intensity: f32) {
+        let _ = self.call(
+            Op::SetLightIntensity,
+            &[Value::Handle(handle), Value::Num(f64::from(intensity))],
+        );
+    }
+
+    pub fn light_intensity(&self, handle: u64) -> f32 {
+        self.num(Op::GetLightIntensity, &[Value::Handle(handle)]) as f32
+    }
+
     /// Own transform (`transform` in Unity).
     pub fn transform(&self) -> TransformAccess<'_, 'a> {
         TransformAccess {

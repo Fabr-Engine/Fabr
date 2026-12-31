@@ -633,6 +633,14 @@ namespace Fabr
             {
                 return (T)(object)new SpriteRenderer(handle);
             }
+            if (typeof(T) == typeof(Camera))
+            {
+                return (T)(object)new Camera(handle);
+            }
+            if (typeof(T) == typeof(Light))
+            {
+                return (T)(object)new Light(handle);
+            }
             return null;
         }
     }
@@ -722,6 +730,56 @@ namespace Fabr
     public class SphereCollider : Component
     {
         internal SphereCollider(ulong handle) : base(handle) { }
+    }
+
+    public class Camera : Component
+    {
+        internal Camera(ulong handle) : base(handle) { }
+
+        public static Camera main
+        {
+            get
+            {
+                long h = Native.Handle1(79, 0);
+                return h < 0 ? null : new Camera((ulong)h);
+            }
+        }
+
+        public float fieldOfView
+        {
+            get => (float)Native.Number1(81, handle);
+            set => Native.VoidNum(80, handle, value);
+        }
+
+        public bool orthographic
+        {
+            get => Native.Bool1(83, handle);
+            set => Native.VoidBool(82, handle, value);
+        }
+    }
+
+    public class Light : Component
+    {
+        internal Light(ulong handle) : base(handle) { }
+
+        public Vector3 color
+        {
+            get => Native.GetVec(85, handle);
+            set
+            {
+                if (value == null)
+                {
+                    value = Vector3.one;
+                }
+                Native.SetVec(84, handle, new Vector3(Math.Max(0f, value.x), Math.Max(0f, value.y), Math.Max(0f, value.z)));
+            }
+        }
+
+        public float intensity
+        {
+            get => (float)Native.Number1(87, handle);
+            set => Native.VoidNum(86, handle, value);
+        }
     }
 
     public class MeshRenderer : Component

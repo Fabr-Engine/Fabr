@@ -100,6 +100,15 @@ pub enum Op {
     SetVelocity = 76,
     GetVelocity = 77,
     AddForce = 78,
+    FindCamera = 79,
+    SetCameraFieldOfView = 80,
+    GetCameraFieldOfView = 81,
+    SetCameraOrthographic = 82,
+    GetCameraOrthographic = 83,
+    SetLightColor = 84,
+    GetLightColor = 85,
+    SetLightIntensity = 86,
+    GetLightIntensity = 87,
 }
 
 impl Op {
@@ -183,6 +192,15 @@ impl Op {
             76 => Op::SetVelocity,
             77 => Op::GetVelocity,
             78 => Op::AddForce,
+            79 => Op::FindCamera,
+            80 => Op::SetCameraFieldOfView,
+            81 => Op::GetCameraFieldOfView,
+            82 => Op::SetCameraOrthographic,
+            83 => Op::GetCameraOrthographic,
+            84 => Op::SetLightColor,
+            85 => Op::GetLightColor,
+            86 => Op::SetLightIntensity,
+            87 => Op::GetLightIntensity,
             _ => return None,
         })
     }
@@ -888,6 +906,101 @@ impl RuntimeState {
                 let mass = if body.mass > 0.0 { body.mass } else { 1.0 };
                 body.velocity += force * (dt / mass);
                 Ok(Value::Nil)
+            }
+            Op::FindCamera => {
+                let found = self
+                    .world
+                    .objects()
+                    .find(|(h, o)| self.world.hierarchy_active(o) && self.world.has::<Camera>(*h))
+                    .map(|(h, _)| Value::Handle(h.bits()))
+                    .unwrap_or(Value::Nil);
+                Ok(found)
+            }
+            Op::SetCameraFieldOfView => {
+                let handle = self.arg_handle(args, 0)?;
+                let fov = args.get(1).and_then(Value::as_f64).unwrap_or(60.0) as f32;
+                if !fov.is_finite() || !(1.0..=179.0).contains(&fov) {
+                    return Err("SetCameraFieldOfView: expected 1..179 degrees".to_owned());
+                }
+                let h = self.object(handle)?;
+                let Some(camera) = self.world.get_mut::<Camera>(h) else {
+                    return Err("SetCameraFieldOfView: object has no Camera".to_owned());
+                };
+                camera.field_of_view = fov;
+                self.world.note_hierarchy_change();
+                Ok(Value::Nil)
+            }
+            Op::GetCameraFieldOfView => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let camera = self
+                    .world
+                    .get::<Camera>(h)
+                    .ok_or_else(|| "GetCameraFieldOfView: object has no Camera".to_owned())?;
+                Ok(Value::Num(f64::from(camera.field_of_view)))
+            }
+            Op::SetCameraOrthographic => {
+                let handle = self.arg_handle(args, 0)?;
+                let ortho = self.arg_bool(args, 1, false)?;
+                let h = self.object(handle)?;
+                let Some(camera) = self.world.get_mut::<Camera>(h) else {
+                    return Err("SetCameraOrthographic: object has no Camera".to_owned());
+                };
+                camera.orthographic = ortho;
+                self.world.note_hierarchy_change();
+                Ok(Value::Nil)
+            }
+            Op::GetCameraOrthographic => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let camera = self
+                    .world
+                    .get::<Camera>(h)
+                    .ok_or_else(|| "GetCameraOrthographic: object has no Camera".to_owned())?;
+                Ok(Value::Bool(camera.orthographic))
+            }
+            Op::SetLightColor => {
+                let handle = self.arg_handle(args, 0)?;
+                let rgb = self.arg_vec3(args, 1)?;
+                let h = self.object(handle)?;
+                let Some(light) = self.world.get_mut::<Light>(h) else {
+                    return Err("SetLightColor: object has no Light".to_owned());
+                };
+                light.color = [rgb.x.max(0.0), rgb.y.max(0.0), rgb.z.max(0.0)];
+                self.world.note_hierarchy_change();
+                Ok(Value::Nil)
+            }
+            Op::GetLightColor => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let light = self
+                    .world
+                    .get::<Light>(h)
+                    .ok_or_else(|| "GetLightColor: object has no Light".to_owned())?;
+                Ok(Value::Vec3(light.color))
+            }
+            Op::SetLightIntensity => {
+                let handle = self.arg_handle(args, 0)?;
+                let value = args.get(1).and_then(Value::as_f64).unwrap_or(1.0) as f32;
+                if !value.is_finite() || value < 0.0 {
+                    return Err("SetLightIntensity: expected a non-negative number".to_owned());
+                }
+                let h = self.object(handle)?;
+                let Some(light) = self.world.get_mut::<Light>(h) else {
+                    return Err("SetLightIntensity: object has no Light".to_owned());
+                };
+                light.intensity = value;
+                self.world.note_hierarchy_change();
+                Ok(Value::Nil)
+            }
+            Op::GetLightIntensity => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let light = self
+                    .world
+                    .get::<Light>(h)
+                    .ok_or_else(|| "GetLightIntensity: object has no Light".to_owned())?;
+                Ok(Value::Num(f64::from(light.intensity)))
             }
             Op::GetMaterialMetallic => {
                 let handle = self.arg_handle(args, 0)?;

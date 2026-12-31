@@ -186,3 +186,15 @@ Real Wayland display, vsync off, MAILBOX, 200 frames (1M) / 300 frames (10k), in
   `csharp_misc_types_and_rigidbody`. 97 tests pass, clippy/fmt clean.
 - Docs: time_input_math updated; API coverage rows updated (Color, Debug.Assert, Rigidbody).
 - Benchmarks re-run below — no regressions.
+
+## Coverage follow-up 3 — Camera.main and Light script access
+
+- Ops 79-87: FindCamera (first active camera), camera fieldOfView (1..179) / orthographic
+  get+set, light color / intensity (non-negative) get+set with revision bumps so the player's
+  camera and light params update from the runtime world.
+- Lua: `Camera.main` and `GetComponent("Camera")` / `GetComponent("Light")` wrappers; C#:
+  `Camera.main`, `Camera`, `Light` component classes; Rust `Context` helpers.
+- Tests: `runtime_camera_and_light_ops`, `lua_camera_main_and_light_access`,
+  `csharp_camera_main_and_light_access`. Workspace **100 tests pass**, clippy/fmt clean.
+- Docs: `docs/sdk/assets.md` (Camera and Light section); API coverage rows updated.
+- Benchmarks after step re-run below — no regressions.

@@ -627,6 +627,54 @@ wrap_audiosource = function(h)
   return setmetatable({ _h = h }, audiosource_mt)
 end
 
+local camera_mt = {}
+camera_mt.__index = function(self, key)
+  local h = self._h
+  if key == "fieldOfView" then
+    return F.get_camera_fov(h)
+  elseif key == "orthographic" then
+    return F.get_camera_orthographic(h)
+  end
+  return nil
+end
+camera_mt.__newindex = function(self, key, value)
+  local h = self._h
+  if key == "fieldOfView" then
+    F.set_camera_fov(h, value)
+  elseif key == "orthographic" then
+    F.set_camera_orthographic(h, value)
+  else
+    rawset(self, key, value)
+  end
+end
+local function wrap_camera(h)
+  return setmetatable({ _h = h }, camera_mt)
+end
+
+local light_mt = {}
+light_mt.__index = function(self, key)
+  local h = self._h
+  if key == "color" then
+    return vec(F.get_light_color(h))
+  elseif key == "intensity" then
+    return F.get_light_intensity(h)
+  end
+  return nil
+end
+light_mt.__newindex = function(self, key, value)
+  local h = self._h
+  if key == "color" then
+    F.set_light_color(h, value.x or 1, value.y or 1, value.z or 1)
+  elseif key == "intensity" then
+    F.set_light_intensity(h, value)
+  else
+    rawset(self, key, value)
+  end
+end
+local function wrap_light(h)
+  return setmetatable({ _h = h }, light_mt)
+end
+
 local rigidbody_mt = {}
 rigidbody_mt.__index = function(self, key)
   local h = self._h
@@ -758,6 +806,16 @@ gameobject_mt.__index = function(self, key)
           return nil
         end
         return wrap_rigidbody(self._h)
+      elseif name == "Camera" then
+        if not F.has_component(self._h, name) then
+          return nil
+        end
+        return wrap_camera(self._h)
+      elseif name == "Light" then
+        if not F.has_component(self._h, name) then
+          return nil
+        end
+        return wrap_light(self._h)
       end
       return nil
     end
@@ -777,6 +835,19 @@ end
 wrap_gameobject = function(h)
   return setmetatable({ _h = h }, gameobject_mt)
 end
+
+Camera = setmetatable({}, {
+  __index = function(_, key)
+    if key == "main" then
+      local h = F.find_camera()
+      if h == nil then
+        return nil
+      end
+      return wrap_camera(h)
+    end
+    return nil
+  end,
+})
 
 GameObject = {}
 function GameObject.Find(name)

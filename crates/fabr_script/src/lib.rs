@@ -1877,4 +1877,195 @@ public class Misc : FabrBehaviour
         assert!(logs.contains(&"cs vel 1.20".to_owned()), "{logs:?}");
         let _ = std::fs::remove_file(&path);
     }
+    #[test]
+    fn runtime_camera_and_light_ops() {
+        let mut world = World::new();
+        let cam = world.create_object("Main Camera", None);
+        world.add_component(cam, fabr_scene::Camera::default());
+        let sun = world.create_object("Sun", None);
+        world.add_component(sun, fabr_scene::Light::default());
+        let rt = Runtime::new(world);
+        assert_eq!(
+            rt.execute(Op::FindCamera, &[]).unwrap(),
+            Value::Handle(cam.bits())
+        );
+        rt.execute(
+            Op::SetCameraFieldOfView,
+            &[Value::Handle(cam.bits()), Value::Num(75.0)],
+        )
+        .unwrap();
+        assert_eq!(
+            rt.execute(Op::GetCameraFieldOfView, &[Value::Handle(cam.bits())])
+                .unwrap(),
+            Value::Num(75.0)
+        );
+        assert!(
+            rt.execute(
+                Op::SetCameraFieldOfView,
+                &[Value::Handle(cam.bits()), Value::Num(200.0)],
+            )
+            .is_err()
+        );
+        rt.execute(
+            Op::SetCameraOrthographic,
+            &[Value::Handle(cam.bits()), Value::Bool(true)],
+        )
+        .unwrap();
+        assert_eq!(
+            rt.execute(Op::GetCameraOrthographic, &[Value::Handle(cam.bits())])
+                .unwrap(),
+            Value::Bool(true)
+        );
+        rt.execute(
+            Op::SetLightColor,
+            &[Value::Handle(sun.bits()), Value::Vec3([0.5, 0.6, 0.7])],
+        )
+        .unwrap();
+        assert_eq!(
+            rt.execute(Op::GetLightColor, &[Value::Handle(sun.bits())])
+                .unwrap(),
+            Value::Vec3([0.5, 0.6, 0.7])
+        );
+        rt.execute(
+            Op::SetLightIntensity,
+            &[Value::Handle(sun.bits()), Value::Num(2.5)],
+        )
+        .unwrap();
+        assert_eq!(
+            rt.execute(Op::GetLightIntensity, &[Value::Handle(sun.bits())])
+                .unwrap(),
+            Value::Num(2.5)
+        );
+        assert!(
+            rt.execute(
+                Op::SetLightIntensity,
+                &[Value::Handle(sun.bits()), Value::Num(-1.0)],
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn lua_camera_main_and_light_access() {
+        let path = temp_script(
+            "camlight.lua",
+            r#"
+function Start()
+  local cam = Camera.main
+  Debug.Log(string.format("cam %.0f", cam.fieldOfView))
+  cam.fieldOfView = 75
+  cam.orthographic = true
+  local light = GameObject.Find("Sun"):GetComponent("Light")
+  light.intensity = 2
+  light.color = Vector3(0.5, 0.6, 0.7)
+  Debug.Log(string.format("light %.1f", light.intensity))
+end
+function Update() end
+"#,
+        );
+        let mut scene = Scene::new("t");
+        let cam = scene.create_object("Main Camera", None);
+        scene
+            .object_mut(cam)
+            .unwrap()
+            .add_component(Component::Camera(fabr_scene::Camera::default()));
+        let sun = scene.create_object("Sun", None);
+        scene
+            .object_mut(sun)
+            .unwrap()
+            .add_component(Component::Light(fabr_scene::Light::default()));
+        let runner = scene.create_object("Runner", None);
+        scene
+            .object_mut(runner)
+            .unwrap()
+            .add_component(Component::Script(ScriptComponent {
+                script: path.to_string_lossy().into_owned(),
+            }));
+        let engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert!(logs.contains(&"cam 60".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"light 2.0".to_owned()), "{logs:?}");
+        let world = engine.world();
+        let (handle, _) = world
+            .objects()
+            .find(|(_, o)| o.name == "Main Camera")
+            .unwrap();
+        let camera = world.get::<fabr_scene::Camera>(handle).unwrap();
+        assert_eq!(camera.field_of_view, 75.0);
+        assert!(camera.orthographic);
+        let (sun_handle, _) = world.objects().find(|(_, o)| o.name == "Sun").unwrap();
+        let light = world.get::<fabr_scene::Light>(sun_handle).unwrap();
+        assert_eq!(light.intensity, 2.0);
+        assert_eq!(light.color, [0.5, 0.6, 0.7]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn csharp_camera_main_and_light_access() {
+        let path = temp_script(
+            "CamLight.cs",
+            r#"
+using Fabr;
+
+public class CamLight : FabrBehaviour
+{
+    public override void Start()
+    {
+        Camera cam = Camera.main;
+        Debug.Log("cs cam " + cam.fieldOfView);
+        cam.fieldOfView = 75f;
+        cam.orthographic = true;
+        Light sun = GameObject.Find("Sun").GetComponent<Light>();
+        sun.intensity = 2f;
+        sun.color = new Vector3(0.5f, 0.6f, 0.7f);
+        Debug.Log("cs light " + sun.intensity);
+    }
+
+    public override void Update() { }
+}
+"#,
+        );
+        let mut scene = Scene::new("t");
+        let cam = scene.create_object("Main Camera", None);
+        scene
+            .object_mut(cam)
+            .unwrap()
+            .add_component(Component::Camera(fabr_scene::Camera::default()));
+        let sun = scene.create_object("Sun", None);
+        scene
+            .object_mut(sun)
+            .unwrap()
+            .add_component(Component::Light(fabr_scene::Light::default()));
+        let runner = scene.create_object("Runner", None);
+        scene
+            .object_mut(runner)
+            .unwrap()
+            .add_component(Component::Script(ScriptComponent {
+                script: path.to_string_lossy().into_owned(),
+            }));
+        let engine = ScriptEngine::new(&scene);
+        if engine.errors().iter().any(|e| e.contains("dotnet")) {
+            let _ = std::fs::remove_file(&path);
+            eprintln!("skipping C# test: dotnet unavailable");
+            return;
+        }
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert!(logs.contains(&"cs cam 60".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"cs light 2".to_owned()), "{logs:?}");
+        let world = engine.world();
+        let (handle, _) = world
+            .objects()
+            .find(|(_, o)| o.name == "Main Camera")
+            .unwrap();
+        assert_eq!(
+            world
+                .get::<fabr_scene::Camera>(handle)
+                .unwrap()
+                .field_of_view,
+            75.0
+        );
+        let _ = std::fs::remove_file(&path);
+    }
 }

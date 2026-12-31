@@ -857,6 +857,105 @@ fn build_lua(runtime: &Runtime) -> mlua::Result<Lua> {
         )?,
     )?;
 
+    let rt = runtime.clone();
+    fabr.set(
+        "find_camera",
+        lua.create_function(move |_, ()| -> mlua::Result<Option<u64>> {
+            opt_handle(&rt, Op::FindCamera, &[])
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "set_camera_fov",
+        lua.create_function(move |_, (h, v): (u64, f64)| -> mlua::Result<()> {
+            rt.execute(Op::SetCameraFieldOfView, &[Value::Handle(h), Value::Num(v)])
+                .map_err(rt_err)?;
+            Ok(())
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "get_camera_fov",
+        lua.create_function(move |_, h: u64| -> mlua::Result<f64> {
+            Ok(
+                match rt
+                    .execute(Op::GetCameraFieldOfView, &[Value::Handle(h)])
+                    .map_err(rt_err)?
+                {
+                    Value::Num(n) => n,
+                    _ => 0.0,
+                },
+            )
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "set_camera_orthographic",
+        lua.create_function(move |_, (h, v): (u64, bool)| -> mlua::Result<()> {
+            rt.execute(
+                Op::SetCameraOrthographic,
+                &[Value::Handle(h), Value::Bool(v)],
+            )
+            .map_err(rt_err)?;
+            Ok(())
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "get_camera_orthographic",
+        lua.create_function(move |_, h: u64| -> mlua::Result<bool> {
+            bool_ret(&rt, Op::GetCameraOrthographic, &[Value::Handle(h)])
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "set_light_color",
+        lua.create_function(
+            move |_, (h, x, y, z): (u64, f64, f64, f64)| -> mlua::Result<()> {
+                rt.execute(
+                    Op::SetLightColor,
+                    &[
+                        Value::Handle(h),
+                        Value::Vec3([x as f32, y as f32, z as f32]),
+                    ],
+                )
+                .map_err(rt_err)?;
+                Ok(())
+            },
+        )?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "get_light_color",
+        lua.create_function(move |_, h: u64| -> mlua::Result<(f64, f64, f64)> {
+            vec3_ret(&rt, Op::GetLightColor, h)
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "set_light_intensity",
+        lua.create_function(move |_, (h, v): (u64, f64)| -> mlua::Result<()> {
+            rt.execute(Op::SetLightIntensity, &[Value::Handle(h), Value::Num(v)])
+                .map_err(rt_err)?;
+            Ok(())
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "get_light_intensity",
+        lua.create_function(move |_, h: u64| -> mlua::Result<f64> {
+            Ok(
+                match rt
+                    .execute(Op::GetLightIntensity, &[Value::Handle(h)])
+                    .map_err(rt_err)?
+                {
+                    Value::Num(n) => n,
+                    _ => 0.0,
+                },
+            )
+        })?,
+    )?;
+
     lua.globals().set("_fabr", fabr)?;
     lua.load(include_str!("lua_sdk.lua"))
         .set_name("fabr_sdk")
