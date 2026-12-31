@@ -27,14 +27,16 @@ basic post-processing.
 - 2D: orthographic `Camera` (`orthographic`, `orthographic_size`), `SpriteRenderer`
   (`texture`, `color`, `size`), `ShaderKind::Sprite` pipeline (alpha-blended, depth-tested,
   no depth write) on Vulkan, `quad()` primitive, sprites rendered in player and editor;
-  OpenGL draws sprite quads with flat colour (no texture/blend yet)
+  OpenGL has full parity for these scenes: textures, sprite blending, 4096 PCF shadows,
+  ACES tonemap, mesh-keyed asset uploads (`sync_mesh`)
 - prefabs / Instantiate: `fabr_scene::Prefab` (capture a subtree, RON `.prefab` files,
   `Scene::instantiate` / `instantiate_at`), `World::instantiate` (clones object + children
   + components), `Object.Instantiate` / `Object.Destroy` in Lua, C# and Rust scripting
 
-- `fabr_render_gl`: own OpenGL 3.3 core backend (glutin + glow, GLX/EGL context), instanced
-  PBR + unlit shaders, `GlRenderer` API, demo binary `gl_demo`; player selects it with
-  `FABR_BACKEND=gl` (primitives only for now; no texture sampling yet)
+- `fabr_render_gl`: own OpenGL 3.3 core backend (glutin + glow, GLX/EGL context): instanced
+  PBR/unlit/sprite shaders, PNG texture cache, alpha-blended sprites, 4096 directional shadow
+  map (PCF), HDR + ACES tonemap post pass, `sync_mesh` custom mesh uploads; `GlRenderer` API,
+  demo binary `gl_demo`; player selects it with `FABR_BACKEND=gl`
 - Vulkan `fabr_render`: instanced draws (model matrix as per-instance attributes, grouped by
   mesh+material) and frustum culling; `Renderer::last_draw_calls()`
 - player renders through the scene `Camera` component on both backends; material dedup by

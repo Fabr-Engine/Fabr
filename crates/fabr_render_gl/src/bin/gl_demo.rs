@@ -1,12 +1,12 @@
-//! OpenGL 3.3 demo: 10x10x10 instanced cube grid, renders 30 frames and saves a PNG.
+//! OpenGL 3.3 demo: 10x10x10 instanced cube grid with a textured sprite, renders 30 frames and saves a PNG.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use fabr_asset::Material;
+use fabr_asset::{Material, ShaderKind};
 use fabr_math::camera::rh::{proj::opengl, view::look_at_mat4};
 use fabr_math::{EulerRot, Mat4, Quat, Vec3};
-use fabr_render_gl::{Capture, GlCamera, GlDraw, GlMesh, GlRenderer};
+use fabr_render_gl::{Capture, GlCamera, GlDraw, GlRenderer, MESH_CUBE, MESH_QUAD};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
@@ -134,13 +134,30 @@ fn grid_draws() -> Vec<GlDraw> {
                     (z as f32 - center) * SPACING,
                 );
                 draws.push(GlDraw {
-                    mesh: GlMesh::Cube,
+                    mesh: MESH_CUBE,
                     material: material.clone(),
                     model: Mat4::from_translation(pos),
                 });
             }
         }
     }
+    let sprite_pos = Vec3::new(0.0, 11.0, 0.0);
+    let to_eye = (Vec3::new(12.0, 10.0, 16.0) - sprite_pos).normalize();
+    let sprite = Material {
+        shader: ShaderKind::Sprite,
+        base_color: [1.0, 1.0, 1.0, 0.95],
+        texture: Some("assets/textures/checker.png".to_owned()),
+        ..Material::default()
+    };
+    draws.push(GlDraw {
+        mesh: MESH_QUAD,
+        material: sprite,
+        model: Mat4::from_scale_rotation_translation(
+            Vec3::splat(4.0),
+            Quat::from_rotation_arc(Vec3::Z, to_eye),
+            sprite_pos,
+        ),
+    });
     draws
 }
 

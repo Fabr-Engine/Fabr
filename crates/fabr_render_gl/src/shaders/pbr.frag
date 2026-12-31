@@ -6,13 +6,36 @@ uniform vec3 u_light_dir;
 uniform vec3 u_light_color;
 uniform vec3 u_ambient;
 uniform vec3 u_camera_pos;
+uniform mat4 u_light_view_proj;
+uniform sampler2D u_base_map;
+uniform sampler2D u_shadow_map;
 in vec3 v_world_pos;
 in vec3 v_normal;
 in vec2 v_uv;
 out vec4 out_color;
 const float PI = 3.14159265;
+float shadow_factor(vec3 world_pos, vec3 n, vec3 l) {
+    vec4 lp = u_light_view_proj * vec4(world_pos, 1.0);
+    vec3 proj = lp.xyz / lp.w;
+    vec2 uv = proj.xy * 0.5 + 0.5;
+    float depth = proj.z * 0.5 + 0.5;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || depth > 1.0) {
+        return 1.0;
+    }
+    float bias = max(0.0025 * (1.0 - dot(n, l)), 0.0008);
+    vec2 texel = 1.0 / vec2(textureSize(u_shadow_map, 0));
+    float sum = 0.0;
+    for (int x = -1; x <= 1; x++) {
+        for (int y = -1; y <= 1; y++) {
+            float d = texture(u_shadow_map, uv + vec2(float(x), float(y)) * texel).r;
+            sum += (depth - bias <= d) ? 1.0 : 0.0;
+        }
+    }
+    return sum / 9.0;
+}
 void main() {
-    vec3 albedo = u_base_color.rgb;
+    vec4 tex = texture(u_base_map, v_uv);
+    vec3 albedo = u_base_color.rgb * tex.rgb;
     float metallic = clamp(u_metallic, 0.0, 1.0);
     float roughness = clamp(u_roughness, 0.05, 1.0);
     vec3 n = normalize(v_normal);
@@ -33,7 +56,8 @@ void main() {
     vec3 f = f0 + (1.0 - f0) * pow(1.0 - vdoth, 5.0);
     vec3 spec = d * g * f / max(4.0 * ndotv * ndotl, 1e-4);
     vec3 kd = (1.0 - f) * (1.0 - metallic);
-    vec3 radiance = u_light_color * ndotl;
+    float shadow = shadow_factor(v_world_pos, n, l);
+    vec3 radiance = u_light_color * ndotl * shadow;
     vec3 color = kd * albedo * radiance + spec * radiance;
     float sky = 0.5 + 0.5 * n.y;
     vec3 amb = u_ambient * mix(0.5, 1.2, sky);

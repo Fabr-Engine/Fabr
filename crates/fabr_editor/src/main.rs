@@ -635,7 +635,8 @@ impl App {
     fn prefab_files(&self) -> Vec<String> {
         let mut out = Vec::new();
         if let Ok(entries) = std::fs::read_dir("prefabs") {
-            let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+            let mut paths: Vec<PathBuf> =
+                entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
             paths.sort();
             for path in paths {
                 if path.extension().and_then(|e| e.to_str()) == Some("prefab")
@@ -872,7 +873,10 @@ impl App {
                 {
                     deferred.push(Deferred::DeleteSelected);
                 }
-                if ui.button(RichText::new("Save as Prefab").color(TEXT)).clicked() {
+                if ui
+                    .button(RichText::new("Save as Prefab").color(TEXT))
+                    .clicked()
+                {
                     deferred.push(Deferred::SavePrefab(id));
                 }
             });

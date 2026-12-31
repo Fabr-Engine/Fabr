@@ -796,6 +796,8 @@ struct GlApp {
     shot_frame: u64,
     max_frames: Option<u64>,
     seen_errors: usize,
+    gl_meshes: HashMap<String, Option<u64>>,
+    next_gl_mesh_key: u64,
 }
 
 fn run_gl_player() {
@@ -856,6 +858,8 @@ fn run_gl_player() {
         shot_frame,
         max_frames,
         seen_errors,
+        gl_meshes: HashMap::new(),
+        next_gl_mesh_key: 100,
     };
     let event_loop = EventLoop::new().expect("create event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
@@ -924,6 +928,48 @@ impl GlApp {
         camera
     }
 
+    fn load_gl_meshes(&mut self) {
+        let mut wanted: Vec<String> = Vec::new();
+        self.engine.runtime().with_state(|state| {
+            let world = &state.world;
+            for (handle, _) in world.objects() {
+                if !active_in_world(world, handle) {
+                    continue;
+                }
+                if let Some(renderer) = world.get::<MeshRenderer>(handle)
+                    && let MeshSource::Asset(path) = &renderer.mesh
+                    && !self.gl_meshes.contains_key(path)
+                    && !wanted.contains(path)
+                {
+                    wanted.push(path.clone());
+                }
+            }
+        });
+        for path in wanted {
+            let key = self.next_gl_mesh_key;
+            let entry = match fabr_asset::load_model(Path::new(&path)) {
+                Ok(mesh) => match self.gl.as_mut() {
+                    Some(gl) => match gl.sync_mesh(key, &mesh) {
+                        Ok(()) => {
+                            self.next_gl_mesh_key += 1;
+                            Some(key)
+                        }
+                        Err(err) => {
+                            eprintln!("GL mesh error {path}: {err}");
+                            None
+                        }
+                    },
+                    None => None,
+                },
+                Err(err) => {
+                    eprintln!("model error: {err}");
+                    None
+                }
+            };
+            self.gl_meshes.insert(path, entry);
+        }
+    }
+
     fn frame_draws(&self) -> Vec<fabr_render_gl::GlDraw> {
         let mut draws = Vec::new();
         self.engine.runtime().with_state(|state| {
@@ -936,11 +982,13 @@ impl GlApp {
                     continue;
                 };
                 let mesh = match &renderer.mesh {
-                    MeshSource::Primitive(MeshKind::Cube) => fabr_render_gl::GlMesh::Cube,
-                    MeshSource::Primitive(MeshKind::Sphere) => fabr_render_gl::GlMesh::Sphere,
-                    MeshSource::Primitive(MeshKind::Plane) => fabr_render_gl::GlMesh::Plane,
-                    // The GL backend draws built-in primitives only for now.
-                    MeshSource::Asset(_) => continue,
+                    MeshSource::Primitive(MeshKind::Cube) => fabr_render_gl::MESH_CUBE,
+                    MeshSource::Primitive(MeshKind::Sphere) => fabr_render_gl::MESH_SPHERE,
+                    MeshSource::Primitive(MeshKind::Plane) => fabr_render_gl::MESH_PLANE,
+                    MeshSource::Asset(path) => match self.gl_meshes.get(path) {
+                        Some(Some(key)) => *key,
+                        _ => continue,
+                    },
                 };
                 draws.push(fabr_render_gl::GlDraw {
                     mesh,
@@ -957,13 +1005,17 @@ impl GlApp {
                 };
                 let scale = Mat4::from_scale(Vec3::new(sprite.size.x, sprite.size.y, 1.0));
                 draws.push(fabr_render_gl::GlDraw {
-                    mesh: fabr_render_gl::GlMesh::Quad,
+                    mesh: fabr_render_gl::MESH_QUAD,
                     material: Material {
                         shader: ShaderKind::Sprite,
                         base_color: sprite.color,
                         metallic: 0.0,
                         roughness: 1.0,
-                        texture: None,
+                        texture: if sprite.texture.trim().is_empty() {
+                            None
+                        } else {
+                            Some(sprite.texture.clone())
+                        },
                     },
                     model: world.world_matrix(handle) * scale,
                 });
@@ -1017,6 +1069,7 @@ impl GlApp {
             eprintln!("[script error] {}", errors[self.seen_errors]);
             self.seen_errors += 1;
         }
+        self.load_gl_meshes();
         let draws = self.frame_draws();
         let camera = self.active_camera(self.width, self.height);
         let (light_dir, light_color) = self.current_light();
