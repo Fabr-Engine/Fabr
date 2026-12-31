@@ -41,6 +41,7 @@ struct AssetCache {
     model_keys: HashMap<String, Option<u64>>,
     texture_keys: HashMap<String, Option<u64>>,
     materials: HashMap<(Material, Option<String>), u64>,
+    object_materials: HashMap<u64, u64>,
 }
 
 struct Player {
@@ -224,7 +225,7 @@ impl Player {
     }
 
     /// Renderers and world matrices of active objects in the live runtime world.
-    fn frame_objects(&self) -> Vec<(MeshRenderer, Mat4)> {
+    fn frame_objects(&self) -> Vec<(u64, MeshRenderer, Mat4)> {
         let mut out = Vec::new();
         self.engine.runtime().with_state(|state| {
             let world: &World = &state.world;
@@ -235,7 +236,7 @@ impl Player {
                 let Some(renderer) = world.get::<MeshRenderer>(handle) else {
                     continue;
                 };
-                out.push((renderer.clone(), world.world_matrix(handle)));
+                out.push((handle.bits(), renderer.clone(), world.world_matrix(handle)));
             }
         });
         out
@@ -364,9 +365,13 @@ impl Player {
         }
     }
 
-    fn sync_render_assets(&mut self, objects: &[(MeshRenderer, Mat4)], renderer: &mut Renderer) {
+    fn sync_render_assets(
+        &mut self,
+        objects: &[(u64, MeshRenderer, Mat4)],
+        renderer: &mut Renderer,
+    ) {
         let mut models = Vec::new();
-        for (component, _) in objects {
+        for (_, component, _) in objects {
             if let MeshSource::Asset(path) = &component.mesh
                 && !self.assets.model_keys.contains_key(path)
             {
@@ -377,7 +382,10 @@ impl Player {
             self.load_model_asset(renderer, &path);
         }
         let mut pending: Vec<(u64, Material, Option<u64>)> = Vec::new();
-        for (component, _) in objects {
+        for (handle, component, _) in objects {
+            if self.assets.object_materials.contains_key(handle) {
+                continue;
+            }
             let material = &component.material;
             let texture_path = material.texture.clone().filter(|p| !p.is_empty());
             if let Some(path) = &texture_path
@@ -392,10 +400,15 @@ impl Player {
             let texture_key = texture_path
                 .as_ref()
                 .and_then(|p| self.assets.texture_keys.get(p).copied().flatten());
-            let key = self.assets.next_material_key;
-            self.assets.next_material_key += 1;
-            self.assets.materials.insert(state, key);
-            pending.push((key, material.clone(), texture_key));
+            let key = *self.assets.materials.entry(state).or_insert_with(|| {
+                let key = self.assets.next_material_key;
+                self.assets.next_material_key += 1;
+                key
+            });
+            self.assets.object_materials.insert(*handle, key);
+            if pending.iter().all(|(k, _, _)| *k != key) {
+                pending.push((key, material.clone(), texture_key));
+            }
         }
         if !pending.is_empty() {
             let batch: Vec<(u64, &Material, Option<u64>)> = pending
@@ -410,10 +423,10 @@ impl Player {
 
     fn collect_draws(
         &self,
-        objects: &[(MeshRenderer, Mat4)],
+        objects: &[(u64, MeshRenderer, Mat4)],
     ) -> (Vec<DrawItem>, [f32; 3], [f32; 3]) {
         let mut draws = Vec::new();
-        for (component, model) in objects {
+        for (handle, component, model) in objects {
             let mesh = match &component.mesh {
                 MeshSource::Primitive(MeshKind::Cube) => MESH_CUBE,
                 MeshSource::Primitive(MeshKind::Sphere) => MESH_SPHERE,
@@ -423,11 +436,10 @@ impl Player {
                     _ => continue,
                 },
             };
-            let texture_path = component.material.texture.clone().filter(|p| !p.is_empty());
             let material = self
                 .assets
-                .materials
-                .get(&(component.material.clone(), texture_path))
+                .object_materials
+                .get(handle)
                 .copied()
                 .unwrap_or(MATERIAL_DEFAULT);
             draws.push(DrawItem {

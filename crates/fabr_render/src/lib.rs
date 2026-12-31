@@ -250,9 +250,8 @@ impl Renderer {
 
         if let Some((w, h)) = req.viewport_pixels {
             self.scene.ensure_target(&self.vk, w, h)?;
-            if let Some(target) = &self.scene.target {
-                self.ui
-                    .set_external(&self.vk, VIEWPORT_TEXTURE_ID, target.color_view)?;
+            if let Some(view) = self.scene.output_view() {
+                self.ui.set_external(&self.vk, VIEWPORT_TEXTURE_ID, view)?;
             }
         }
 

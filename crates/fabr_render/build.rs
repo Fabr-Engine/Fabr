@@ -8,6 +8,9 @@ fn main() {
         ("shaders/mesh.vert", "mesh.vert.spv"),
         ("shaders/pbr.frag", "pbr.frag.spv"),
         ("shaders/unlit.frag", "unlit.frag.spv"),
+        ("shaders/shadow.frag", "shadow.frag.spv"),
+        ("shaders/post.vert", "post.vert.spv"),
+        ("shaders/post.frag", "post.frag.spv"),
     ];
     for (src, dst) in shaders {
         println!("cargo:rerun-if-changed={src}");

@@ -17,7 +17,13 @@ Requires Rust 1.96 or newer and a Vulkan or DX12 capable GPU.
 
 ## Status
 
-Milestone 7 (in progress): second backend — OpenGL 3.3 core — plus renderer instancing/culling.
+Milestone 7 (in progress): OpenGL backend, renderer instancing/culling, directional shadows and
+basic post-processing.
+
+- Vulkan renderer: 4096² directional shadow map (depth-only pipeline, 3×3 PCF, bias), HDR
+  scene target (`R16G16B16A16_SFLOAT`) and a fullscreen ACES tonemap + gamma post pass into
+  the output target; editor and player viewport show the post-processed image
+- player: per-object material key cache (no per-frame Material hashing/cloning)
 
 - `fabr_render_gl`: own OpenGL 3.3 core backend (glutin + glow, GLX/EGL context), instanced
   PBR + unlit shaders, `GlRenderer` API, demo binary `gl_demo`; player selects it with

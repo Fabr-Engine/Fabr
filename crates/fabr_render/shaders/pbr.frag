@@ -9,12 +9,32 @@ layout(set = 1, binding = 0) uniform Frame {
     vec4 light_color;
     vec4 ambient;
     vec4 camera_pos;
+    mat4 light_view_proj;
 } frame;
+layout(set = 1, binding = 1) uniform sampler2D shadow_map;
 layout(location = 0) in vec3 v_world_pos;
 layout(location = 1) in vec3 v_normal;
 layout(location = 2) in vec2 v_uv;
 layout(location = 0) out vec4 out_color;
 const float PI = 3.14159265;
+float shadow_factor(vec3 world_pos, vec3 n, vec3 l) {
+    vec4 lp = frame.light_view_proj * vec4(world_pos, 1.0);
+    vec3 proj = lp.xyz / lp.w;
+    vec2 uv = proj.xy * 0.5 + 0.5;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || proj.z > 1.0) {
+        return 1.0;
+    }
+    float bias = max(0.0025 * (1.0 - dot(n, l)), 0.0008);
+    vec2 texel = 1.0 / vec2(textureSize(shadow_map, 0));
+    float sum = 0.0;
+    for (int x = -1; x <= 1; x++) {
+        for (int y = -1; y <= 1; y++) {
+            float d = texture(shadow_map, uv + vec2(float(x), float(y)) * texel).r;
+            sum += (proj.z - bias <= d) ? 1.0 : 0.0;
+        }
+    }
+    return sum / 9.0;
+}
 void main() {
     vec4 tex = texture(base_map, v_uv);
     vec3 albedo = mat.base_color.rgb * tex.rgb;
@@ -38,7 +58,8 @@ void main() {
     vec3 f = f0 + (1.0 - f0) * pow(1.0 - vdoth, 5.0);
     vec3 spec = d * g * f / max(4.0 * ndotv * ndotl, 1e-4);
     vec3 kd = (1.0 - f) * (1.0 - metallic);
-    vec3 radiance = frame.light_color.rgb * ndotl;
+    float shadow = shadow_factor(v_world_pos, n, l);
+    vec3 radiance = frame.light_color.rgb * ndotl * shadow;
     vec3 color = kd * albedo * radiance + spec * radiance;
     float sky = 0.5 + 0.5 * n.y;
     vec3 amb = frame.ambient.rgb * mix(0.5, 1.2, sky);
