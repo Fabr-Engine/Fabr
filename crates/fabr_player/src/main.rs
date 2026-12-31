@@ -10,10 +10,10 @@ use egui::{Color32, ViewportId, pos2};
 use fabr_asset::Material;
 use fabr_math::{Mat4, Vec3};
 use fabr_render::{
-    DrawItem, FrameCapture, FrameRequest, MATERIAL_DEFAULT, MESH_CUBE, MESH_PLANE, MESH_SPHERE,
-    Renderer, VIEWPORT_TEXTURE_ID,
+    CameraView, DrawItem, FrameCapture, FrameRequest, MATERIAL_DEFAULT, MESH_CUBE, MESH_PLANE,
+    MESH_SPHERE, Renderer, VIEWPORT_TEXTURE_ID,
 };
-use fabr_scene::{Light, LightKind, MeshKind, MeshRenderer, MeshSource, Scene};
+use fabr_scene::{Camera, Light, LightKind, MeshKind, MeshRenderer, MeshSource, Scene};
 use fabr_script::ScriptEngine;
 use fabr_world::World;
 use serde::Deserialize;
@@ -37,9 +37,10 @@ struct PackageManifest {
 struct AssetCache {
     next_mesh_key: u64,
     next_texture_key: u64,
+    next_material_key: u64,
     model_keys: HashMap<String, Option<u64>>,
     texture_keys: HashMap<String, Option<u64>>,
-    materials: HashMap<u64, (Material, Option<String>)>,
+    materials: HashMap<(Material, Option<String>), u64>,
 }
 
 struct Player {
@@ -56,6 +57,14 @@ struct Player {
     shot_frame: u64,
     max_frames: Option<u64>,
     seen_errors: usize,
+    start: Instant,
+    startup_ms: Option<f64>,
+    bench_frames: Option<u64>,
+    bench_times: Vec<f64>,
+    bench_phases: [f64; 3],
+    bench_engine_ms: f64,
+    present_mode: String,
+    bench_warmup: u64,
 }
 
 fn find_package_root() -> Result<PathBuf, String> {
@@ -77,21 +86,35 @@ fn find_package_root() -> Result<PathBuf, String> {
 }
 
 impl Player {
-    fn load() -> Result<Self, String> {
+    fn load(start: Instant) -> Result<Self, String> {
         let root = find_package_root()?;
         std::env::set_current_dir(&root).map_err(|e| format!("cd {}: {e}", root.display()))?;
         let manifest_text = std::fs::read_to_string("game.fabr")
             .map_err(|e| format!("read game.fabr in {}: {e}", root.display()))?;
         let manifest: PackageManifest =
             ron::from_str(&manifest_text).map_err(|e| format!("parse game.fabr: {e}"))?;
+        let t_scene = Instant::now();
         let scene = Scene::load(Path::new(&manifest.scene))?;
+        let scene_ms = t_scene.elapsed().as_secs_f64() * 1000.0;
+        let t_engine = Instant::now();
         let engine = ScriptEngine::new(&scene);
+        let engine_ms = t_engine.elapsed().as_secs_f64() * 1000.0;
+        if std::env::var("FABR_PLAYER_TRACE").is_ok() {
+            eprintln!("LOAD scene={scene_ms:.1}ms engine={engine_ms:.1}ms");
+        }
         let seen_errors = engine.errors().len();
         for err in engine.errors() {
             eprintln!("[script error] {err}");
         }
+        let bench_frames = std::env::var("FABR_PLAYER_BENCH").ok().map(|_| {
+            std::env::var("FABR_PLAYER_BENCH_FRAMES")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(600)
+        });
         let audio = if std::env::var("FABR_AUDIO").as_deref() == Ok("0")
             || std::env::var_os("FABR_PLAYER_SHOT").is_some()
+            || bench_frames.is_some()
         {
             None
         } else {
@@ -139,6 +162,7 @@ impl Player {
             assets: AssetCache {
                 next_mesh_key: 100,
                 next_texture_key: 100_000,
+                next_material_key: 2_000_000,
                 ..AssetCache::default()
             },
             _audio: audio,
@@ -148,6 +172,14 @@ impl Player {
             shot_frame,
             max_frames,
             seen_errors,
+            start,
+            startup_ms: None,
+            bench_frames,
+            bench_times: Vec::new(),
+            bench_phases: [0.0; 3],
+            bench_engine_ms: 0.0,
+            present_mode: String::new(),
+            bench_warmup: 30,
         })
     }
 
@@ -189,8 +221,8 @@ impl Player {
         }
     }
 
-    /// Objects (material key, renderer, world matrix) from the live runtime world.
-    fn frame_objects(&self) -> Vec<(u64, MeshRenderer, Mat4)> {
+    /// Renderers and world matrices of active objects in the live runtime world.
+    fn frame_objects(&self) -> Vec<(MeshRenderer, Mat4)> {
         let mut out = Vec::new();
         self.engine.runtime().with_state(|state| {
             let world: &World = &state.world;
@@ -201,11 +233,7 @@ impl Player {
                 let Some(renderer) = world.get::<MeshRenderer>(handle) else {
                     continue;
                 };
-                out.push((
-                    2_000_000 + u64::from(handle.index()),
-                    renderer.clone(),
-                    world.world_matrix(handle),
-                ));
+                out.push((renderer.clone(), world.world_matrix(handle)));
             }
         });
         out
@@ -234,46 +262,153 @@ impl Player {
         (light_dir.to_array(), light_color.to_array())
     }
 
+    fn camera_view(&self, width: u32, height: u32) -> Option<CameraView> {
+        let aspect = width as f32 / height.max(1) as f32;
+        let mut view = None;
+        self.engine.runtime().with_state(|state| {
+            let world = &state.world;
+            for (handle, _) in world.objects() {
+                if !active_in_world(world, handle) {
+                    continue;
+                }
+                let Some(camera) = world.get::<Camera>(handle) else {
+                    continue;
+                };
+                let Some(transform) = world.get::<fabr_scene::Transform>(handle) else {
+                    continue;
+                };
+                view = Some(CameraView::from_transform(
+                    transform,
+                    aspect,
+                    camera.field_of_view,
+                    camera.near_clip,
+                    camera.far_clip,
+                ));
+                break;
+            }
+        });
+        view
+    }
+
+    fn read_rss_mb() -> (f64, f64) {
+        let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+            return (0.0, 0.0);
+        };
+        let mut rss = 0.0;
+        let mut hwm = 0.0;
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("VmRSS:") {
+                rss = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .unwrap_or(0.0)
+                    / 1024.0;
+            } else if let Some(rest) = line.strip_prefix("VmHWM:") {
+                hwm = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .unwrap_or(0.0)
+                    / 1024.0;
+            }
+        }
+        (rss, hwm)
+    }
+
+    fn report_bench(&self) {
+        let mut times = self.bench_times.clone();
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let n = times.len();
+        let pct = |p: f64| -> f64 {
+            if n == 0 {
+                0.0
+            } else {
+                times[((p * (n - 1) as f64).round() as usize).min(n - 1)]
+            }
+        };
+        let avg = if n == 0 {
+            0.0
+        } else {
+            times.iter().sum::<f64>() / n as f64
+        };
+        let (rss, hwm) = Self::read_rss_mb();
+        println!(
+            "BENCH player=fabr backend=vulkan present={} frames={n} warmup={} avg_ms={:.3} p50_ms={:.3} p95_ms={:.3} p99_ms={:.3} min_ms={:.3} max_ms={:.3} fps={:.1} startup_ms={:.1} rss_mb={:.1} peak_rss_mb={:.1} draws={}",
+            self.present_mode,
+            self.bench_warmup,
+            avg,
+            pct(0.5),
+            pct(0.95),
+            pct(0.99),
+            times.first().copied().unwrap_or(0.0),
+            times.last().copied().unwrap_or(0.0),
+            if avg > 0.0 { 1000.0 / avg } else { 0.0 },
+            self.startup_ms.unwrap_or(0.0),
+            rss,
+            hwm,
+            self.frame_objects().len()
+        );
+        if self.bench_phases[0] > 0.0 {
+            let n = n.max(1) as f64;
+            println!(
+                "BENCH_PHASES update_ms={:.3} assets_ms={:.3} render_ms={:.3} engine_ms={:.3}",
+                self.bench_phases[0] / n,
+                self.bench_phases[1] / n,
+                self.bench_phases[2] / n,
+                self.bench_engine_ms / n
+            );
+        }
+    }
+
     fn sync_render_assets(&mut self, renderer: &mut Renderer) {
         let objects = self.frame_objects();
         let mut models = Vec::new();
-        let mut materials = Vec::new();
-        for (key, component, _) in &objects {
+        for (component, _) in &objects {
             if let MeshSource::Asset(path) = &component.mesh
                 && !self.assets.model_keys.contains_key(path)
             {
                 models.push(path.clone());
             }
-            materials.push((*key, component.material.clone()));
         }
         for path in models {
             self.load_model_asset(renderer, &path);
         }
-        for (key, material) in materials {
+        let mut pending: Vec<(u64, Material, Option<u64>)> = Vec::new();
+        for (component, _) in &objects {
+            let material = &component.material;
             let texture_path = material.texture.clone().filter(|p| !p.is_empty());
             if let Some(path) = &texture_path
                 && !self.assets.texture_keys.contains_key(path)
             {
                 self.load_texture_asset(renderer, path);
             }
+            let state = (material.clone(), texture_path.clone());
+            if self.assets.materials.contains_key(&state) {
+                continue;
+            }
             let texture_key = texture_path
                 .as_ref()
                 .and_then(|p| self.assets.texture_keys.get(p).copied().flatten());
-            let state = (material.clone(), texture_path);
-            if self.assets.materials.get(&key) != Some(&state) {
-                match renderer.sync_material(key, &material, texture_key) {
-                    Ok(()) => {
-                        self.assets.materials.insert(key, state);
-                    }
-                    Err(err) => eprintln!("material error: {err}"),
-                }
+            let key = self.assets.next_material_key;
+            self.assets.next_material_key += 1;
+            self.assets.materials.insert(state, key);
+            pending.push((key, material.clone(), texture_key));
+        }
+        if !pending.is_empty() {
+            let batch: Vec<(u64, &Material, Option<u64>)> = pending
+                .iter()
+                .map(|(key, material, texture)| (*key, material, *texture))
+                .collect();
+            if let Err(err) = renderer.sync_materials(&batch) {
+                eprintln!("material error: {err}");
             }
         }
     }
 
     fn collect_draws(&self) -> (Vec<DrawItem>, [f32; 3], [f32; 3]) {
         let mut draws = Vec::new();
-        for (key, component, model) in self.frame_objects() {
+        for (component, model) in self.frame_objects() {
             let mesh = match &component.mesh {
                 MeshSource::Primitive(MeshKind::Cube) => MESH_CUBE,
                 MeshSource::Primitive(MeshKind::Sphere) => MESH_SPHERE,
@@ -283,11 +418,13 @@ impl Player {
                     _ => continue,
                 },
             };
-            let material = if self.assets.materials.contains_key(&key) {
-                key
-            } else {
-                MATERIAL_DEFAULT
-            };
+            let texture_path = component.material.texture.clone().filter(|p| !p.is_empty());
+            let material = self
+                .assets
+                .materials
+                .get(&(component.material.clone(), texture_path))
+                .copied()
+                .unwrap_or(MATERIAL_DEFAULT);
             draws.push(DrawItem {
                 mesh,
                 material,
@@ -299,6 +436,7 @@ impl Player {
     }
 
     fn draw_frame(&mut self, event_loop: &ActiveEventLoop) {
+        let frame_start = Instant::now();
         let Some(window) = self.window.clone() else {
             return;
         };
@@ -332,7 +470,11 @@ impl Player {
         } else {
             real_dt.min(0.1)
         };
+        let phase_update = Instant::now();
         self.engine.update(dt);
+        if self.bench_frames.is_some() && self.frame >= self.bench_warmup {
+            self.bench_phases[0] += phase_update.elapsed().as_secs_f64() * 1000.0;
+        }
         for line in self.engine.take_logs() {
             println!("[log] {line}");
         }
@@ -345,9 +487,15 @@ impl Player {
         let Some(mut renderer) = self.renderer.take() else {
             return;
         };
+        let phase_assets = Instant::now();
         self.sync_render_assets(&mut renderer);
         let (draws, light_dir, light_color) = self.collect_draws();
+        if self.bench_frames.is_some() && self.frame >= self.bench_warmup {
+            self.bench_phases[1] += phase_assets.elapsed().as_secs_f64() * 1000.0;
+        }
+        let phase_render = Instant::now();
         let (w, h) = renderer.size();
+        let camera = self.camera_view(w.max(16), h.max(16));
         let capture = capturing && self.frame + 1 >= self.shot_frame;
         let result = renderer.render(FrameRequest {
             primitives: &primitives,
@@ -358,10 +506,35 @@ impl Player {
             light_dir,
             light_color,
             ambient: [0.16, 0.17, 0.20],
+            camera,
             capture,
         });
         full_output.textures_delta.clear();
+        if self.bench_frames.is_some() && self.frame >= self.bench_warmup {
+            self.bench_phases[2] += phase_render.elapsed().as_secs_f64() * 1000.0;
+        }
+        if self.bench_frames.is_some() && self.frame >= self.bench_warmup {
+            self.bench_engine_ms += renderer.last_pre_present_ms();
+        }
+        if self.bench_frames.is_some() && std::env::var("FABR_PLAYER_BENCH_NOSYNC").is_err() {
+            let _ = renderer.wait_idle();
+        }
         self.renderer = Some(renderer);
+        if self.frame == 0 {
+            self.startup_ms = Some(self.start.elapsed().as_secs_f64() * 1000.0);
+            if std::env::var("FABR_PLAYER_TRACE").is_ok() {
+                eprintln!(
+                    "FIRST_FRAME startup={:.1}ms render={:.1}ms assets={:.1}ms",
+                    self.startup_ms.unwrap_or(0.0),
+                    phase_render.elapsed().as_secs_f64() * 1000.0,
+                    phase_assets.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+        }
+        if self.bench_frames.is_some() && self.frame >= self.bench_warmup {
+            self.bench_times
+                .push(frame_start.elapsed().as_secs_f64() * 1000.0);
+        }
         self.frame += 1;
 
         match result {
@@ -383,6 +556,13 @@ impl Player {
                 event_loop.exit();
                 return;
             }
+        }
+        if let Some(max) = self.bench_frames
+            && self.frame >= max + self.bench_warmup
+        {
+            self.report_bench();
+            event_loop.exit();
+            return;
         }
         if let Some(max) = self.max_frames
             && self.frame >= max
@@ -426,7 +606,11 @@ impl ApplicationHandler for Player {
         let window = Arc::new(window);
         let size = window.inner_size();
         let renderer = Renderer::new(&*window, size.width, size.height).expect("create renderer");
-        println!("renderer: {}", renderer.device_name());
+        println!(
+            "renderer: {} (present mode {})",
+            renderer.device_name(),
+            renderer.present_mode()
+        );
         let egui_state = egui_winit::State::new(
             self.egui_ctx.clone(),
             ViewportId::ROOT,
@@ -436,6 +620,7 @@ impl ApplicationHandler for Player {
             Some(2048),
         );
         self.egui_state = Some(egui_state);
+        self.present_mode = renderer.present_mode();
         self.renderer = Some(renderer);
         self.window = Some(window);
         self.last_frame = Instant::now();
@@ -486,7 +671,8 @@ fn write_png(path: &Path, capture: &FrameCapture) -> Result<(), String> {
 }
 
 fn main() {
-    let player = match Player::load() {
+    let start = Instant::now();
+    let player = match Player::load(start) {
         Ok(player) => player,
         Err(err) => {
             eprintln!("fabr_player: {err}");

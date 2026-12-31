@@ -746,6 +746,7 @@ dependencies = [
 name = "fabr_build"
 version = "0.1.0-dev"
 dependencies = [
+ "fabr_math",
  "fabr_scene",
  "ron",
  "serde",
@@ -820,6 +821,7 @@ dependencies = [
  "egui",
  "fabr_asset",
  "fabr_math",
+ "fabr_scene",
  "raw-window-handle",
 ]
 

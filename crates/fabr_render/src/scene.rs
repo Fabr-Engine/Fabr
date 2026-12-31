@@ -18,8 +18,33 @@ pub const MESH_PLANE: u64 = 3;
 pub const TEXTURE_WHITE: u64 = 1;
 pub const MATERIAL_DEFAULT: u64 = 1;
 
-const MAX_SETS: u32 = 1024;
+const MAX_SETS: u32 = 16384;
 const CAMERA_EYE: Vec3 = Vec3::new(1.9, 1.35, 2.5);
+
+/// View parameters for a frame; `None` in a request falls back to the editor orbit camera.
+#[derive(Clone, Copy, Debug)]
+pub struct CameraView {
+    pub view: Mat4,
+    pub proj: Mat4,
+    pub eye: Vec3,
+}
+
+impl CameraView {
+    pub fn from_transform(
+        transform: &fabr_scene::Transform,
+        aspect: f32,
+        field_of_view_degrees: f32,
+        near: f32,
+        far: f32,
+    ) -> Self {
+        let world = transform.local_matrix();
+        Self {
+            view: world.inverse(),
+            proj: vulkan::perspective(field_of_view_degrees.to_radians(), aspect, near, far),
+            eye: transform.position,
+        }
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -559,17 +584,19 @@ impl ScenePass {
         light_dir: [f32; 3],
         light_color: [f32; 3],
         ambient: [f32; 3],
+        camera: Option<CameraView>,
     ) {
         let Some(target) = self.target.as_mut() else {
             return;
         };
         let extent = target.extent;
+        let eye = camera.map(|c| c.eye).unwrap_or(CAMERA_EYE);
 
         let frame = FrameUniform {
             light_dir: [light_dir[0], light_dir[1], light_dir[2], 0.0],
             light_color: [light_color[0], light_color[1], light_color[2], 0.0],
             ambient: [ambient[0], ambient[1], ambient[2], 0.0],
-            camera_pos: [CAMERA_EYE.x, CAMERA_EYE.y, CAMERA_EYE.z, 1.0],
+            camera_pos: [eye.x, eye.y, eye.z, 1.0],
         };
         self.frame_buffer
             .write(&vk.device, bytemuck::bytes_of(&frame));
@@ -625,9 +652,15 @@ impl ScenePass {
             .clear_values(&clear_values);
 
         let aspect = extent.width as f32 / extent.height as f32;
-        let view = look_at_mat4(CAMERA_EYE, Vec3::ZERO, Vec3::Y);
-        let proj = vulkan::perspective(45f32.to_radians(), aspect, 0.1, 100.0);
+        let (view, proj) = match camera {
+            Some(camera) => (camera.view, camera.proj),
+            None => (
+                look_at_mat4(CAMERA_EYE, Vec3::ZERO, Vec3::Y),
+                vulkan::perspective(45f32.to_radians(), aspect, 0.1, 100.0),
+            ),
+        };
         let view_proj = proj * view;
+        let _ = aspect;
 
         let viewport = vk::Viewport {
             x: 0.0,

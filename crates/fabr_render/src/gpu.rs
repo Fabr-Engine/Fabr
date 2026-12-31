@@ -76,10 +76,16 @@ impl VkCore {
             surface_fn.get_physical_device_surface_present_modes(physical_device, surface)
         }
         .map_err(|e| format!("present modes: {e}"))?;
-        let present_mode = if present_modes.contains(&vk::PresentModeKHR::MAILBOX) {
-            vk::PresentModeKHR::MAILBOX
-        } else {
-            vk::PresentModeKHR::FIFO
+        let requested = std::env::var("FABR_PRESENT").unwrap_or_default();
+        let present_mode = match requested.as_str() {
+            "immediate" if present_modes.contains(&vk::PresentModeKHR::IMMEDIATE) => {
+                vk::PresentModeKHR::IMMEDIATE
+            }
+            "fifo" => vk::PresentModeKHR::FIFO,
+            _ if present_modes.contains(&vk::PresentModeKHR::MAILBOX) => {
+                vk::PresentModeKHR::MAILBOX
+            }
+            _ => vk::PresentModeKHR::FIFO,
         };
 
         let priorities = [1.0f32];

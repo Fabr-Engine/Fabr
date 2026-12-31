@@ -895,6 +895,7 @@ impl App {
             light_dir,
             light_color,
             ambient: [0.16, 0.17, 0.20],
+            camera: None,
             capture,
         });
         full_output.textures_delta.clear();

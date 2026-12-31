@@ -101,6 +101,17 @@ Milestone 3: model import, materials and default shaders.
 - `crates/fabr_render` — Vulkan layer, swapchain, PBR/unlit mesh pass, egui painter.
 - `crates/fabr_editor` — editor app (winit window, egui panels, frame loop).
 
+## Benchmark harness
+
+Same test scene (grid of unit cubes, camera + directional light, 1280×720) across engines:
+
+- `tools/bench_games.sh [grid] [frames]` — generates the cube grid with `fabr_scene_gen`,
+  exports a Fabr player (`fabr_build`), runs it with `FABR_PLAYER_BENCH=1` (frame ms,
+  percentiles, startup, RSS, engine-side ms) and runs the Godot 4 Forward+ project in
+  `tools/bench_godot/` (`GODOT=/path/to/godot`).
+- `tools/bench_unity/Bench.cs` — Unity URP counterpart (needs an activated Unity license).
+- Results and caveats: `~/notes/fabr/bench/benchmark-2026-12-31.md`.
+
 ## Licences
 
 MIT OR Apache-2.0. Bundled font: Inter Regular, SIL Open Font License 1.1

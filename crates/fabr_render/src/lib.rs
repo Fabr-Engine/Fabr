@@ -17,7 +17,9 @@ use crate::ui::UiPass;
 /// Texture id under which the 3D viewport image is exposed to egui.
 pub const VIEWPORT_TEXTURE_ID: egui::TextureId = egui::TextureId::User(1);
 
-pub use scene::{DrawItem, MATERIAL_DEFAULT, MESH_CUBE, MESH_PLANE, MESH_SPHERE, TEXTURE_WHITE};
+pub use scene::{
+    CameraView, DrawItem, MATERIAL_DEFAULT, MESH_CUBE, MESH_PLANE, MESH_SPHERE, TEXTURE_WHITE,
+};
 
 const CLEAR_COLOR: [f32; 4] = [0.043, 0.045, 0.05, 1.0];
 
@@ -30,6 +32,7 @@ pub struct FrameRequest<'a> {
     pub light_dir: [f32; 3],
     pub light_color: [f32; 3],
     pub ambient: [f32; 3],
+    pub camera: Option<CameraView>,
     pub capture: bool,
 }
 
@@ -52,6 +55,7 @@ pub struct Renderer {
     capture_cap: u64,
     width: u32,
     height: u32,
+    last_pre_present_ms: f64,
     pub device_name: String,
 }
 
@@ -96,12 +100,23 @@ impl Renderer {
             capture_cap: 0,
             width,
             height,
+            last_pre_present_ms: 0.0,
             device_name,
         })
     }
 
     pub fn device_name(&self) -> &str {
         &self.device_name
+    }
+
+    pub fn present_mode(&self) -> String {
+        format!("{:?}", self.vk.present_mode)
+    }
+
+    /// Milliseconds spent in the last frame up to (not including) `queue_present`:
+    /// fence wait, asset sync, acquire, command recording and submit.
+    pub fn last_pre_present_ms(&self) -> f64 {
+        self.last_pre_present_ms
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -146,13 +161,26 @@ impl Renderer {
         self.scene.sync_material(&self.vk, key, material, texture)
     }
 
+    /// Waits for the device once, then uploads a batch of materials (first-frame setup).
+    pub fn sync_materials(
+        &mut self,
+        items: &[(u64, &fabr_asset::Material, Option<u64>)],
+    ) -> Result<(), String> {
+        self.wait_idle()?;
+        for (key, material, texture) in items {
+            self.scene
+                .sync_material(&self.vk, *key, material, *texture)?;
+        }
+        Ok(())
+    }
+
     pub fn remove_material(&mut self, key: u64) {
         if self.wait_idle().is_ok() {
             self.scene.remove_material(&self.vk, key);
         }
     }
 
-    fn wait_idle(&self) -> Result<(), String> {
+    pub fn wait_idle(&self) -> Result<(), String> {
         unsafe { self.vk.device.device_wait_idle() }.map_err(|e| format!("wait idle: {e}"))
     }
 
@@ -190,6 +218,8 @@ impl Renderer {
     }
 
     pub fn render(&mut self, req: FrameRequest<'_>) -> Result<Option<FrameCapture>, String> {
+        let trace = std::env::var("FABR_RENDER_TRACE").is_ok();
+        let t0 = std::time::Instant::now();
         unsafe {
             self.vk
                 .device
@@ -200,6 +230,7 @@ impl Renderer {
                 .reset_fences(&[self.fence])
                 .map_err(|e| format!("reset_fences: {e}"))?;
         }
+        let t_wait = t0.elapsed().as_secs_f64() * 1000.0;
 
         for (id, deltas) in &req.textures_delta.set {
             for delta in deltas {
@@ -218,6 +249,7 @@ impl Renderer {
             }
         }
 
+        let t_assets = t0.elapsed().as_secs_f64() * 1000.0;
         let (image_index, suboptimal) = match unsafe {
             self.vk.swapchain_fn.acquire_next_image(
                 self.swapchain.handle,
@@ -234,6 +266,7 @@ impl Renderer {
             Err(e) => return Err(format!("acquire_next_image: {e}")),
         };
 
+        let t_acquire = t0.elapsed().as_secs_f64() * 1000.0;
         let extent = self.swapchain.extent;
         let image = self.swapchain.images[image_index as usize];
         let framebuffer = self.swapchain.framebuffers[image_index as usize];
@@ -259,6 +292,7 @@ impl Renderer {
                 req.light_dir,
                 req.light_color,
                 req.ambient,
+                req.camera,
             );
         }
 
@@ -325,6 +359,7 @@ impl Renderer {
                 .map_err(|e| format!("end_command_buffer: {e}"))?;
         }
 
+        let t_record = t0.elapsed().as_secs_f64() * 1000.0;
         let wait_stage = [vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
         let wait_sems = [self.sem_acquire];
         let cmd_bufs = [self.cmd];
@@ -341,6 +376,7 @@ impl Renderer {
                 .map_err(|e| format!("queue_submit: {e}"))?;
         }
 
+        let t_submit = t0.elapsed().as_secs_f64() * 1000.0;
         let swapchains = [self.swapchain.handle];
         let indices = [image_index];
         let present_wait = [self.sem_render];
@@ -354,6 +390,19 @@ impl Renderer {
                 .queue_present(self.vk.queue, &present_info)
         };
 
+        let t_present = t0.elapsed().as_secs_f64() * 1000.0;
+        self.last_pre_present_ms = t_submit;
+        if trace {
+            eprintln!(
+                "TRACE wait={:.2} assets={:.2} acquire={:.2} record={:.2} submit={:.2} present={:.2}",
+                t_wait,
+                t_assets - t_wait,
+                t_acquire - t_assets,
+                t_record - t_acquire,
+                t_submit - t_record,
+                t_present - t_submit
+            );
+        }
         let mut capture = None;
         if req.capture {
             unsafe {

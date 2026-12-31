@@ -31,6 +31,20 @@ pub struct Material {
     pub texture: Option<String>,
 }
 
+impl Eq for Material {}
+
+impl std::hash::Hash for Material {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.shader.hash(state);
+        for value in self.base_color {
+            value.to_bits().hash(state);
+        }
+        self.metallic.to_bits().hash(state);
+        self.roughness.to_bits().hash(state);
+        self.texture.hash(state);
+    }
+}
+
 impl Default for Material {
     fn default() -> Self {
         Self {

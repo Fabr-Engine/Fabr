@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+fabr_math = { path = "../fabr_math" }
 fabr_scene = { path = "../fabr_scene" }
 ron = "0.10"
 serde = { version = "1", features = ["derive"] }
