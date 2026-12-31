@@ -53,6 +53,11 @@ if let Some(cube) = ctx.create_primitive("Cube") {
 }
 ```
 
+Component objects returned by `GetComponent` (audio source, camera, light, rigidbody,
+mesh renderer, sprite renderer) expose the common `Component` properties: `gameObject` (the
+owning GameObject wrapper), `transform` and `name` (writable, proxies the GameObject name), in
+Lua and C#.
+
 ## Transform
 
 `position`, `rotation` and `eulerAngles` are **world space**: they include the parent chain.

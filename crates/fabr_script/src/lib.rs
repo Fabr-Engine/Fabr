@@ -758,6 +758,11 @@ public class Hierarchy : FabrBehaviour
                 script: path.to_string_lossy().into_owned(),
             }));
         let engine = ScriptEngine::new(&scene);
+        if engine.errors().iter().any(|e| e.contains("dotnet")) {
+            let _ = std::fs::remove_file(&path);
+            eprintln!("skipping C# test: dotnet unavailable");
+            return;
+        }
         assert!(engine.errors().is_empty(), "{:?}", engine.errors());
         let logs = engine.logs();
         assert!(logs.contains(&"cs find True".to_owned()), "{logs:?}");
@@ -3232,5 +3237,226 @@ public class Helpers : FabrBehaviour
             "{logs:?}"
         );
         let _ = std::fs::remove_file(&cs_path);
+    }
+    #[test]
+    fn csharp_op_errors_and_constructor_exceptions_are_safe() {
+        // Native op error: output stays uninitialised on the Rust side; C# must not read it.
+        let path = temp_script(
+            "OpError.cs",
+            r#"
+using Fabr;
+
+public class OpError : FabrBehaviour
+{
+    public override void Start()
+    {
+        MeshRenderer r = gameObject.GetComponent<MeshRenderer>();
+        gameObject.RemoveComponent("MeshRenderer");
+        Debug.Log("cs gone '" + r.mesh + "'");
+        Debug.Log("cs color " + r.color.x);
+    }
+
+    public override void Update() { }
+}
+"#,
+        );
+        let mut scene = Scene::new("t");
+        let cube = scene.create_object("Cube", None);
+        {
+            let obj = scene.object_mut(cube).unwrap();
+            obj.add_component(Component::MeshRenderer(MeshRenderer::default()));
+            obj.add_component(Component::Script(ScriptComponent {
+                script: path.to_string_lossy().into_owned(),
+            }));
+        }
+        let engine = ScriptEngine::new(&scene);
+        if engine.errors().iter().any(|e| e.contains("dotnet")) {
+            let _ = std::fs::remove_file(&path);
+            return;
+        }
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert!(logs.contains(&"cs gone ''".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"cs color 0".to_owned()), "{logs:?}");
+        let _ = std::fs::remove_file(&path);
+
+        // A behaviour constructor that throws is logged while the host is still valid and
+        // reported as an engine error instead of crashing the process.
+        let bad = temp_script(
+            "BadCtor.cs",
+            r#"
+using Fabr;
+
+public class BadCtor : FabrBehaviour
+{
+    private string broken = ((object)null).ToString();
+
+    public override void Update() { }
+}
+"#,
+        );
+        let scene = scripted_scene(&bad);
+        let engine = ScriptEngine::new(&scene);
+        assert!(
+            engine
+                .errors()
+                .iter()
+                .any(|e| e.contains("constructor failed")),
+            "{:?}",
+            engine.errors()
+        );
+        assert!(
+            engine
+                .logs()
+                .iter()
+                .any(|l| l.contains("[csharp exception] NullReferenceException")),
+            "{:?}",
+            engine.logs()
+        );
+        assert_eq!(engine.script_count(), 0);
+        let _ = std::fs::remove_file(&bad);
+    }
+
+    #[test]
+    fn csharp_conditional_coroutine_waits() {
+        let path = temp_script(
+            "ConditionalWaits.cs",
+            r#"
+using System.Collections;
+using Fabr;
+
+public class ConditionalWaits : FabrBehaviour
+{
+    public override void Start() { StartCoroutine(Run()); }
+
+    private IEnumerator Run()
+    {
+        Debug.Log("wait start");
+        yield return new WaitUntil(() => Time.frameCount >= 4);
+        Debug.Log("until done " + Time.frameCount);
+        yield return new WaitWhile(() => Time.frameCount < 7);
+        Debug.Log("while done " + Time.frameCount);
+    }
+
+    public override void Update() { }
+}
+"#,
+        );
+        let scene = scripted_scene(&path);
+        let mut engine = ScriptEngine::new(&scene);
+        if engine.errors().iter().any(|e| e.contains("dotnet")) {
+            let _ = std::fs::remove_file(&path);
+            return;
+        }
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        for _ in 0..3 {
+            engine.update(0.02);
+        }
+        let logs = engine.logs();
+        assert!(logs.contains(&"wait start".to_owned()), "{logs:?}");
+        assert!(
+            !logs.iter().any(|l| l.starts_with("until done")),
+            "WaitUntil must keep waiting while false: {logs:?}"
+        );
+        engine.update(0.02);
+        let logs = engine.logs();
+        assert!(logs.contains(&"until done 4".to_owned()), "{logs:?}");
+        assert!(
+            !logs.iter().any(|l| l.starts_with("while done")),
+            "{logs:?}"
+        );
+        engine.update(0.02);
+        engine.update(0.02);
+        let logs = engine.logs();
+        assert!(
+            !logs.iter().any(|l| l.starts_with("while done")),
+            "WaitWhile must keep waiting while true: {logs:?}"
+        );
+        engine.update(0.02);
+        let logs = engine.logs();
+        assert!(logs.contains(&"while done 7".to_owned()), "{logs:?}");
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let _ = std::fs::remove_file(&path);
+    }
+    #[test]
+    fn lua_awake_deactivating_skips_enable_and_start_until_active() {
+        let path = temp_script(
+            "awake_off.lua",
+            r#"
+function Awake()
+  Debug.Log("awake")
+  gameObject:SetActive(false)
+end
+function OnEnable() Debug.Log("enable") end
+function Start() Debug.Log("start") end
+function Update() Debug.Log("update") end
+function OnDisable() Debug.Log("disable") end
+"#,
+        );
+        let scene = scripted_scene(&path);
+        let mut engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert_eq!(logs, ["awake"], "Awake deactivated the object: {logs:?}");
+        engine.update(0.02);
+        assert_eq!(engine.logs(), ["awake"], "nothing runs while inactive");
+        let handle = engine
+            .world()
+            .objects()
+            .find(|(_, o)| o.name == "Cube")
+            .map(|(h, _)| h.bits())
+            .unwrap();
+        engine
+            .runtime()
+            .execute(Op::SetActive, &[Value::Handle(handle), Value::Bool(true)])
+            .unwrap();
+        engine.update(0.02);
+        let logs = engine.logs();
+        assert_eq!(&logs[1..], &["enable", "start", "update"], "{logs:?}");
+        let _ = std::fs::remove_file(&path);
+    }
+    #[test]
+    fn lua_components_expose_gameobject_transform_and_name() {
+        let path = temp_script(
+            "component_props.lua",
+            r#"
+function Start()
+  local cam = Camera.main
+  Debug.Log("cam " .. cam.gameObject.name .. " " .. cam.transform.name .. " " .. cam.name)
+  local r = gameObject:GetComponent("MeshRenderer")
+  Debug.Log("mr " .. r.name .. " " .. r.gameObject.name .. " " .. r.transform.name)
+  r.name = "Renamed"
+  Debug.Log("renamed " .. gameObject.name .. " " .. r.name)
+end
+function Update() end
+"#,
+        );
+        let mut scene = Scene::new("t");
+        let cam = scene.create_object("Main Camera", None);
+        scene
+            .object_mut(cam)
+            .unwrap()
+            .add_component(Component::Camera(fabr_scene::Camera::default()));
+        let cube = scene.create_object("Cube", None);
+        {
+            let obj = scene.object_mut(cube).unwrap();
+            obj.add_component(Component::MeshRenderer(MeshRenderer::default()));
+            obj.add_component(Component::Script(ScriptComponent {
+                script: path.to_string_lossy().into_owned(),
+            }));
+        }
+        let engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert!(
+            logs.contains(&"cam Main Camera Main Camera Main Camera".to_owned()),
+            "{logs:?}"
+        );
+        assert!(logs.contains(&"mr Cube Cube Cube".to_owned()), "{logs:?}");
+        assert!(
+            logs.contains(&"renamed Renamed Renamed".to_owned()),
+            "{logs:?}"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 }

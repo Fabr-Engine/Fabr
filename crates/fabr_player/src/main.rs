@@ -1,7 +1,7 @@
 //! Fabr player: ships a cooked game package (scene + assets + scripts) on the raw Vulkan
 //! renderer, with only the script runtimes the package needs compiled in.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -50,6 +50,26 @@ struct AssetCache {
     model_keys: HashMap<String, Option<u64>>,
     texture_keys: HashMap<String, Option<u64>>,
     materials: HashMap<(Material, Option<String>), u64>,
+}
+
+impl AssetCache {
+    /// Drops material states/keys not present in `used`, calling `release` for each freed key.
+    fn retain_materials(&mut self, used: &HashSet<u64>, mut release: impl FnMut(u64)) {
+        let mut stale: Vec<u64> = Vec::new();
+        self.materials.retain(|_, key| {
+            if used.contains(key) {
+                true
+            } else {
+                stale.push(*key);
+                false
+            }
+        });
+        stale.sort_unstable();
+        stale.dedup();
+        for key in stale {
+            release(key);
+        }
+    }
 }
 
 struct Player {
@@ -388,6 +408,9 @@ impl Player {
                 scale: Vec3::new(sprite.size.x, sprite.size.y, 1.0),
             });
         }
+        let used: HashSet<u64> = list.iter().map(|entry| entry.material).collect();
+        self.assets
+            .retain_materials(&used, |key| renderer.remove_material(key));
         self.render_list = list;
         self.render_list_revision = revision;
     }
@@ -1313,6 +1336,17 @@ impl ApplicationHandler for GlApp {
                     }
                 }
             }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let PhysicalKey::Code(code) = event.physical_key
+                    && let Some(key) = unity_keycode(code)
+                {
+                    let runtime = self.engine.runtime();
+                    match event.state {
+                        ElementState::Pressed => runtime.input_press(key),
+                        ElementState::Released => runtime.input_release(key),
+                    }
+                }
+            }
             WindowEvent::RedrawRequested => self.draw_frame(event_loop),
             _ => {}
         }
@@ -1322,5 +1356,31 @@ impl ApplicationHandler for GlApp {
         if let Some(window) = &self.window {
             window.request_redraw();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asset_cache_releases_unused_materials() {
+        let mut cache = AssetCache::default();
+        let default_state = (Material::default(), None);
+        let other = Material {
+            base_color: [1.0, 0.0, 0.0, 1.0],
+            ..Material::default()
+        };
+        let other_state = (other.clone(), None);
+        cache.materials.insert(default_state.clone(), 100);
+        cache.materials.insert(other_state.clone(), 101);
+        let mut used = HashSet::new();
+        used.insert(101);
+        let mut released = Vec::new();
+        cache.retain_materials(&used, |key| released.push(key));
+        assert_eq!(released, vec![100]);
+        assert_eq!(cache.materials.len(), 1);
+        assert!(cache.materials.contains_key(&other_state));
+        assert!(!cache.materials.contains_key(&default_state));
     }
 }

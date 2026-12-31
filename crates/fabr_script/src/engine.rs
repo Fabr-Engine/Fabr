@@ -120,6 +120,9 @@ impl ScriptEngine {
                 }
                 let plugin = self.cs_plugins.get(path).expect("just inserted");
                 let id = plugin.create(&self.runtime, object);
+                if id == 0 {
+                    return Err("C# behaviour constructor failed".to_owned());
+                }
                 Ok(Host::Cs { id })
             }
             Some(ext) => Err(format!("no script host for .{ext}")),
@@ -259,9 +262,16 @@ impl ScriptEngine {
         })
     }
 
+    fn instance_active_now(&self, index: usize) -> bool {
+        let object = self.instances[index].object;
+        self.is_alive(object) && self.is_active_in_hierarchy(object)
+    }
+
     /// Drives activation transitions: inactive → active runs `Awake` (first time) then
     /// `OnEnable`; active → inactive runs `OnDisable`. Newly active instances then run
-    /// `Start`. All `Awake` hooks run before any `Start`.
+    /// `Start`. All `Awake` hooks run before any `Start`. Object state is rechecked after
+    /// every user callback, so an `Awake`/`OnEnable`/`Start` that deactivates or destroys the
+    /// object skips the remaining hooks and `Start` is retried the next time it is active.
     fn refresh_lifecycle(&mut self) {
         let active: Vec<bool> = (0..self.instances.len())
             .map(|i| self.is_active_in_hierarchy(self.instances[i].object))
@@ -273,24 +283,36 @@ impl ScriptEngine {
             .map(|(i, &is_active)| (i, is_active))
             .collect();
         for (index, now_active) in transitions {
-            self.instances[index].enabled_active = now_active;
-            if now_active {
-                if !self.instances[index].awake {
-                    self.instances[index].awake = true;
-                    self.call_awake(index);
-                }
-                self.call_on_enable(index);
-            } else {
+            if !now_active {
+                self.instances[index].enabled_active = false;
                 self.call_on_disable(index);
+                continue;
+            }
+            if !self.instances[index].awake {
+                self.instances[index].awake = true;
+                self.call_awake(index);
+                if !self.instance_active_now(index) {
+                    continue;
+                }
+            }
+            self.instances[index].enabled_active = true;
+            self.call_on_enable(index);
+            if !self.instance_active_now(index) {
+                continue;
             }
         }
-        let to_start: Vec<usize> = active
-            .iter()
-            .enumerate()
-            .filter(|&(i, &is_active)| is_active && !self.instances[i].started)
-            .map(|(i, _)| i)
+        let to_start: Vec<usize> = (0..self.instances.len())
+            .filter(|&i| {
+                !self.instances[i].started
+                    && self.instances[i].awake
+                    && self.instances[i].enabled_active
+                    && self.instance_active_now(i)
+            })
             .collect();
         for index in to_start {
+            if !self.instance_active_now(index) {
+                continue;
+            }
             self.instances[index].started = true;
             self.call_start(index);
         }

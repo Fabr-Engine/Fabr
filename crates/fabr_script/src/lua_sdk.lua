@@ -635,8 +635,31 @@ transform_mt.__newindex = function(self, key, value)
   end
 end
 
+local function component_get(h, key)
+  if key == "gameObject" then
+    return wrap_gameobject(h)
+  elseif key == "transform" then
+    return wrap_transform(h)
+  elseif key == "name" then
+    return F.get_name(h)
+  end
+  return nil
+end
+
+local function component_set(h, key, value)
+  if key == "name" then
+    F.set_name(h, tostring(value))
+    return true
+  end
+  return false
+end
+
 local audiosource_mt = {}
 audiosource_mt.__index = function(self, key)
+  local common = component_get(self._h, key)
+  if common ~= nil then
+    return common
+  end
   if key == "Play" then
     return function(self) F.audio_play(self._h) end
   elseif key == "Stop" then
@@ -644,12 +667,21 @@ audiosource_mt.__index = function(self, key)
   end
   return nil
 end
+audiosource_mt.__newindex = function(self, key, value)
+  if not component_set(self._h, key, value) then
+    rawset(self, key, value)
+  end
+end
 wrap_audiosource = function(h)
   return setmetatable({ _h = h }, audiosource_mt)
 end
 
 local camera_mt = {}
 camera_mt.__index = function(self, key)
+  local common = component_get(self._h, key)
+  if common ~= nil then
+    return common
+  end
   local h = self._h
   if key == "fieldOfView" then
     return F.get_camera_fov(h)
@@ -659,6 +691,9 @@ camera_mt.__index = function(self, key)
   return nil
 end
 camera_mt.__newindex = function(self, key, value)
+  if component_set(self._h, key, value) then
+    return
+  end
   local h = self._h
   if key == "fieldOfView" then
     F.set_camera_fov(h, value)
@@ -674,6 +709,10 @@ end
 
 local light_mt = {}
 light_mt.__index = function(self, key)
+  local common = component_get(self._h, key)
+  if common ~= nil then
+    return common
+  end
   local h = self._h
   if key == "color" then
     return vec(F.get_light_color(h))
@@ -683,6 +722,9 @@ light_mt.__index = function(self, key)
   return nil
 end
 light_mt.__newindex = function(self, key, value)
+  if component_set(self._h, key, value) then
+    return
+  end
   local h = self._h
   if key == "color" then
     F.set_light_color(h, value.x or 1, value.y or 1, value.z or 1)
@@ -698,6 +740,10 @@ end
 
 local rigidbody_mt = {}
 rigidbody_mt.__index = function(self, key)
+  local common = component_get(self._h, key)
+  if common ~= nil then
+    return common
+  end
   local h = self._h
   if key == "velocity" then
     return vec(F.get_velocity(h))
@@ -709,6 +755,10 @@ rigidbody_mt.__index = function(self, key)
   return nil
 end
 rigidbody_mt.__newindex = function(self, key, value)
+  if component_set(self._h, key, value) then
+    return
+  end
+  local h = self._h
   if key == "velocity" then
     F.set_velocity(self._h, value.x or 0, value.y or 0, value.z or 0)
   else
@@ -721,6 +771,10 @@ end
 
 local meshrenderer_mt = {}
 meshrenderer_mt.__index = function(self, key)
+  local common = component_get(self._h, key)
+  if common ~= nil then
+    return common
+  end
   local h = self._h
   if key == "mesh" then
     return F.get_mesh(h)
@@ -738,6 +792,9 @@ meshrenderer_mt.__index = function(self, key)
   return nil
 end
 meshrenderer_mt.__newindex = function(self, key, value)
+  if component_set(self._h, key, value) then
+    return
+  end
   local h = self._h
   if key == "mesh" then
     F.set_mesh(h, tostring(value))
@@ -761,6 +818,10 @@ end
 
 local spriterenderer_mt = {}
 spriterenderer_mt.__index = function(self, key)
+  local common = component_get(self._h, key)
+  if common ~= nil then
+    return common
+  end
   if key == "texture" then
     return self._texture
   elseif key == "color" then
@@ -769,6 +830,9 @@ spriterenderer_mt.__index = function(self, key)
   return nil
 end
 spriterenderer_mt.__newindex = function(self, key, value)
+  if component_set(self._h, key, value) then
+    return
+  end
   local h = self._h
   if key == "texture" then
     self._texture = value

@@ -1261,7 +1261,12 @@ namespace Fabr
                         Marshal.StructureToPtr(args[i], arr + i * size, false);
                     }
                 }
-                Call(Userdata, op, arr, (uint)(args?.Length ?? 0), outPtr);
+                int rc = Call(Userdata, op, arr, (uint)(args?.Length ?? 0), outPtr);
+                if (rc != 0)
+                {
+                    // The bridge only writes the output value on success.
+                    return new FabrVal { kind = 0 };
+                }
                 return Marshal.PtrToStructure<FabrVal>(outPtr);
             }
             finally
@@ -1742,6 +1747,7 @@ namespace Fabr
             public float WaitSeconds;
             public bool WaitingFrame;
             public bool WaitingFixed;
+            public object Conditional;
             public bool Done;
         }
         private static readonly Dictionary<long, List<CoroutineState>> Coroutines = new();
@@ -1802,6 +1808,14 @@ namespace Fabr
                 try
                 {
                     action();
+                }
+                catch (Exception ex)
+                {
+                    Exception inner = ex is System.Reflection.TargetInvocationException tie && tie.InnerException != null
+                        ? tie.InnerException
+                        : ex;
+                    // Log while the native caller is still blocked, so its host pointer is valid.
+                    Debug.Log("[csharp exception] " + inner.GetType().Name + ": " + inner.Message);
                 }
                 finally
                 {
@@ -1925,22 +1939,9 @@ namespace Fabr
                     state.WaitingFixed = true;
                     return;
                 }
-                if (current is WaitUntil until)
+                if (current is WaitUntil || current is WaitWhile)
                 {
-                    if (until.predicate != null && until.predicate())
-                    {
-                        continue;
-                    }
-                    state.WaitingFrame = true;
-                    return;
-                }
-                if (current is WaitWhile waitWhile)
-                {
-                    if (waitWhile.predicate != null && !waitWhile.predicate())
-                    {
-                        continue;
-                    }
-                    state.WaitingFrame = true;
+                    state.Conditional = current;
                     return;
                 }
                 // null, WaitForEndOfFrame and unknown values resume on the next frame.
@@ -1992,6 +1993,23 @@ namespace Fabr
                             continue;
                         }
                     }
+                    else if (state.Conditional != null)
+                    {
+                        bool ready = state.Conditional is WaitUntil until
+                            ? until.predicate == null || until.predicate()
+                            : state.Conditional is not WaitWhile waitWhile
+                                || waitWhile.predicate == null
+                                || !waitWhile.predicate();
+                        if (!ready)
+                        {
+                            continue;
+                        }
+                        state.Conditional = null;
+                    }
+                }
+                if (fixedTick && state.Conditional != null)
+                {
+                    continue;
                 }
                 StepCoroutine(state);
             }

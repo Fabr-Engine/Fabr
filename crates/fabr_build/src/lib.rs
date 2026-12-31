@@ -2,10 +2,11 @@
 //! directory with a manifest the player binary reads.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use fabr_scene::{
-    AudioSource, Component, MeshRenderer, MeshSource, Scene, ScriptComponent, SpriteRenderer,
+    AudioSource, Component, GameObject, MeshRenderer, MeshSource, Prefab, Scene, ScriptComponent,
+    SpriteRenderer,
 };
 use serde::{Deserialize, Serialize};
 
@@ -86,51 +87,68 @@ fn push_unique(out: &mut Vec<String>, path: &str) {
     }
 }
 
+fn collect_object_references(object: &GameObject, refs: &mut Vec<String>) {
+    for component in &object.components {
+        match component {
+            Component::MeshRenderer(MeshRenderer { mesh, material }) => {
+                if let MeshSource::Asset(path) = mesh {
+                    push_unique(refs, path);
+                }
+                if let Some(texture) = &material.texture
+                    && !texture.trim().is_empty()
+                {
+                    push_unique(refs, texture);
+                }
+            }
+            Component::AudioSource(AudioSource {
+                clip: Some(clip), ..
+            }) if !clip.trim().is_empty() => {
+                push_unique(refs, clip);
+            }
+            Component::Script(ScriptComponent { script }) if !script.trim().is_empty() => {
+                push_unique(refs, script);
+            }
+            Component::SpriteRenderer(SpriteRenderer { texture, .. })
+                if !texture.trim().is_empty() =>
+            {
+                push_unique(refs, texture);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Every external file a scene references: models, textures, audio clips and scripts.
 pub fn collect_references(scene: &Scene) -> Vec<String> {
     let mut refs = Vec::new();
     for object in &scene.objects {
-        for component in &object.components {
-            match component {
-                Component::MeshRenderer(MeshRenderer { mesh, material }) => {
-                    if let MeshSource::Asset(path) = mesh {
-                        push_unique(&mut refs, path);
-                    }
-                    if let Some(texture) = &material.texture
-                        && !texture.trim().is_empty()
-                    {
-                        push_unique(&mut refs, texture);
-                    }
-                }
-                Component::AudioSource(AudioSource {
-                    clip: Some(clip), ..
-                }) if !clip.trim().is_empty() => {
-                    push_unique(&mut refs, clip);
-                }
-                Component::Script(ScriptComponent { script }) if !script.trim().is_empty() => {
-                    push_unique(&mut refs, script);
-                }
-                Component::SpriteRenderer(SpriteRenderer { texture, .. })
-                    if !texture.trim().is_empty() =>
-                {
-                    push_unique(&mut refs, texture);
-                }
-                _ => {}
-            }
-        }
+        collect_object_references(object, &mut refs);
     }
     refs
+}
+
+/// Every external file a prefab references.
+pub fn collect_prefab_references(prefab: &Prefab) -> Vec<String> {
+    let mut refs = Vec::new();
+    for object in &prefab.objects {
+        collect_object_references(object, &mut refs);
+    }
+    refs
+}
+
+fn collect_object_runtimes(object: &GameObject, set: &mut BTreeSet<Runtime>) {
+    if let Some(script) = object.get::<ScriptComponent>()
+        && let Some(runtime) = Runtime::from_script_path(&script.script)
+    {
+        set.insert(runtime);
+    }
 }
 
 /// Script runtimes needed by a scene (a game only ships the runtimes it uses).
 pub fn required_runtimes(scene: &Scene) -> Vec<Runtime> {
     let mut set = BTreeSet::new();
     for object in &scene.objects {
-        if let Some(script) = object.get::<ScriptComponent>()
-            && let Some(runtime) = Runtime::from_script_path(&script.script)
-        {
-            set.insert(runtime);
-        }
+        collect_object_runtimes(object, &mut set);
     }
     set.into_iter().collect()
 }
@@ -227,21 +245,71 @@ pub fn cook(source_root: &Path, scene_path: &Path, out_dir: &Path) -> Result<Coo
         bytes: scene_bytes.len() as u64,
     });
 
-    for reference in collect_references(&scene) {
+    // Prefabs, assets and scenes can be loaded by path from scripts, so those trees are
+    // cooked whole; their own references are collected below.
+    for tree in ["prefabs", "assets", "scenes"] {
+        copy_tree(source_root, out_dir, tree, &mut files)?;
+    }
+
+    // Every packaged scene (entry scene included) and prefab contributes its asset references
+    // and script runtimes, not just the entry scene.
+    let mut extra_refs: Vec<String> = Vec::new();
+    let mut runtime_set: BTreeSet<Runtime> = BTreeSet::new();
+    let mut packaged_scenes: Vec<PathBuf> = Vec::new();
+    let scenes_dir = out_dir.join("scenes");
+    if scenes_dir.is_dir() {
+        for entry in std::fs::read_dir(&scenes_dir)
+            .map_err(|e| format!("read {}: {e}", scenes_dir.display()))?
+            .flatten()
+        {
+            let path = entry.path();
+            if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("ember") {
+                packaged_scenes.push(path);
+            }
+        }
+    }
+    packaged_scenes.sort();
+    for path in &packaged_scenes {
+        let packaged = Scene::load(path)?;
+        for object in &packaged.objects {
+            collect_object_references(object, &mut extra_refs);
+            collect_object_runtimes(object, &mut runtime_set);
+        }
+    }
+    let mut packaged_prefabs: Vec<PathBuf> = Vec::new();
+    let prefabs_dir = out_dir.join("prefabs");
+    if prefabs_dir.is_dir() {
+        for entry in std::fs::read_dir(&prefabs_dir)
+            .map_err(|e| format!("read {}: {e}", prefabs_dir.display()))?
+            .flatten()
+        {
+            let path = entry.path();
+            if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("prefab") {
+                packaged_prefabs.push(path);
+            }
+        }
+    }
+    packaged_prefabs.sort();
+    for path in &packaged_prefabs {
+        let prefab = Prefab::load(path)?;
+        for object in &prefab.objects {
+            collect_object_references(object, &mut extra_refs);
+            collect_object_runtimes(object, &mut runtime_set);
+        }
+    }
+    for reference in extra_refs {
+        if files.iter().any(|f| f.path == reference) {
+            continue;
+        }
         let bytes = copy_into(source_root, out_dir, &reference)?;
         files.push(CookedFile {
             path: reference,
             bytes,
         });
     }
-    // Prefabs and assets can be loaded by path from scripts, so the whole prefabs/ and
-    // assets/ trees are cooked (the scene's own references are already included above).
-    for tree in ["prefabs", "assets", "scenes"] {
-        copy_tree(source_root, out_dir, tree, &mut files)?;
-    }
     files.sort_by(|a, b| a.path.cmp(&b.path));
 
-    let runtimes = required_runtimes(&scene);
+    let runtimes: Vec<Runtime> = runtime_set.into_iter().collect();
     let manifest = PackageManifest {
         name: scene.name.clone(),
         scene: scene_rel.clone(),
@@ -517,6 +585,81 @@ mod tests {
         );
         let back = Scene::load(&cooked).unwrap();
         assert_eq!(back, scene);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+    #[test]
+    fn cooks_dynamic_scene_and_prefab_dependencies_and_runtimes() {
+        let root = temp_root("cook-dyn");
+        let out = temp_root("cook-dyn-out");
+        std::fs::create_dir_all(root.join("scenes")).unwrap();
+        let mut entry = Scene::new("entry");
+        entry.create_object("Root", None);
+        entry.save(&root.join("scenes/entry.ember")).unwrap();
+
+        let mut level2 = Scene::new("level2");
+        let thing = level2.create_object("Thing", None);
+        {
+            let obj = level2.object_mut(thing).unwrap();
+            obj.add_component(Component::MeshRenderer(MeshRenderer {
+                mesh: MeshSource::Asset("models/ball.glb".into()),
+                material: Material {
+                    texture: Some("textures/skin.png".into()),
+                    ..Material::default()
+                },
+            }));
+            obj.add_component(Component::Script(ScriptComponent {
+                script: "scripts/level2.lua".into(),
+            }));
+        }
+        level2.save(&root.join("scenes/level2.ember")).unwrap();
+
+        let mut prefab_scene = Scene::new("p");
+        let pr = prefab_scene.create_object("Crate", None);
+        {
+            let obj = prefab_scene.object_mut(pr).unwrap();
+            obj.add_component(Component::AudioSource(AudioSource {
+                clip: Some("sounds/sfx.wav".into()),
+                ..AudioSource::default()
+            }));
+            obj.add_component(Component::Script(ScriptComponent {
+                script: "scripts/prefab.cs".into(),
+            }));
+        }
+        let prefab = Prefab::from_scene(&prefab_scene, pr).unwrap();
+        prefab.save(&root.join("prefabs/crate.prefab")).unwrap();
+
+        for rel in [
+            "scripts/level2.lua",
+            "scripts/prefab.cs",
+            "models/ball.glb",
+            "textures/skin.png",
+            "sounds/sfx.wav",
+        ] {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        }
+
+        let report = cook(&root, &root.join("scenes/entry.ember"), &out).unwrap();
+        assert_eq!(
+            report.runtimes,
+            vec![Runtime::Lua, Runtime::Cs],
+            "runtimes come from every packaged scene and prefab"
+        );
+        let paths: Vec<&str> = report.files.iter().map(|f| f.path.as_str()).collect();
+        for expected in [
+            "scripts/level2.lua",
+            "scripts/prefab.cs",
+            "models/ball.glb",
+            "textures/skin.png",
+            "sounds/sfx.wav",
+        ] {
+            assert!(paths.contains(&expected), "missing {expected}: {paths:?}");
+            assert!(out.join(expected).is_file(), "cooked {expected}");
+        }
+        let manifest = PackageManifest::load(&out.join("game.fabr")).unwrap();
+        assert_eq!(manifest.runtimes, vec!["lua".to_owned(), "cs".to_owned()]);
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&out);
     }

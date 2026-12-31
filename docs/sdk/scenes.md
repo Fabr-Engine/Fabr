@@ -53,7 +53,9 @@ fabr_build scenes/demo.ember out/demo   # cooks out/demo/scenes/demo.ember as bi
 ## SceneManager and DontDestroyOnLoad
 
 The package ships every scene in the project's `scenes/` directory (the cook step copies the
-directory). At runtime scripts can load another scene by path relative to the package root
+directory). The cook step also scans every packaged scene and prefab for asset/script
+references and required script runtimes, so dynamically loaded content brings its files and
+player runtimes along. At runtime scripts can load another scene by path relative to the package root
 (absolute paths also work):
 
 | Unity | Lua | C# | Rust (`Context`) |

@@ -336,3 +336,32 @@ Benchmark caution: from ~16:06 the machine has run LabyMod/Minecraft (`java` ~20
 contended, not code regressions (GPU pass totals inflated ~10%, present/frame contention 2x).
 The last clean measurements (step 6/7/follow-up 3, before 16:06) were 10k 0.75–0.80 ms and
 1M 14.58–14.68 ms. Re-run the 10k/1M benchmarks when the GPU is idle to confirm.
+
+## CodeRabbit PR #12 review fixes (10 actionable comments)
+
+1. cook: `required_runtimes` now unions scripts from every packaged scene and prefab, so the
+   player is built with all hosts dynamically loaded content needs.
+2. cook: references (models/textures/audio/scripts) are collected from every packaged scene and
+   prefab and copied, not just the entry scene's.
+3. player: unused material states/keys are released on render-list rebuild
+   (`AssetCache::retain_materials` → `Renderer::remove_material`), so per-frame animated colours
+   no longer leak descriptors/buffers up to the 16k pool limit. Unit test
+   `asset_cache_releases_unused_materials`; lua_material example ran 400 frames with per-frame
+   colour changes and no material errors.
+4. player OpenGL (`GlApp`): keyboard events now forwarded via `unity_keycode` like Vulkan.
+5. `ScriptEngine::refresh_lifecycle`: object state rechecked after `Awake` / `OnEnable`, `Start`
+   only when still active/alive and marked started at call time; test
+   `lua_awake_deactivating_skips_enable_and_start_until_active`.
+6. `Fabr.Runtime.cs` `Native.Invoke`: nonzero op status returns nil instead of decoding
+   uninitialised memory; test `csharp_op_errors_and_constructor_exceptions_are_safe`.
+7. `ScriptHost.Run`: exceptions logged inside the work item before `done.Set()` (host data still
+   valid), unwrapping `TargetInvocationException`; failed behaviour creation returns id 0 which
+   the engine reports as `C# behaviour constructor failed`.
+8. C# coroutines keep `WaitUntil`/`WaitWhile` predicates and re-evaluate each frame instead of
+   resuming after one tick; test `csharp_conditional_coroutine_waits`.
+9. `csharp_script_uses_hierarchy` skips cleanly when `dotnet` is absent.
+10. Lua component wrappers expose common `Component` properties (`gameObject`, `transform`,
+    `name` get/set); test `lua_components_expose_gameobject_transform_and_name`.
+
+Suite: 122 tests pass, clippy/fmt clean. Benchmark still contended by the background game
+(load ~8, GPU shared); re-measure when idle.
