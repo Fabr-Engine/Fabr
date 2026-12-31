@@ -16,11 +16,11 @@ Scene layout: a ground plane, a player cube at the origin, a downward-angled cam
 ## Build and run
 
 ```sh
-cargo run --release -p fabr_build -- examples/collect/scene.ember /tmp/opencode/collect
+cargo run --release -p fabr_build --bin fabr_build -- examples/collect/scene.ember /tmp/opencode/collect
 cd /tmp/opencode/collect && ./fabr_player
 ```
 
-Headless capture:
+Automatic capture (needs a display or a configured virtual display; the player opens a window):
 
 ```sh
 cd /tmp/opencode/collect

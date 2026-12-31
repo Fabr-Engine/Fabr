@@ -255,8 +255,12 @@ impl<'a> Reader<'a> {
         let mut shift = 0u32;
         loop {
             let byte = self.u8()?;
-            if shift >= 64 {
-                return Err("binary scene: varint too long".to_owned());
+            if shift == 63 {
+                if byte > 1 {
+                    return Err("binary scene: varint overflow".to_owned());
+                }
+                out |= u64::from(byte) << 63;
+                return Ok(out);
             }
             out |= u64::from(byte & 0x7f) << shift;
             if byte & 0x80 == 0 {

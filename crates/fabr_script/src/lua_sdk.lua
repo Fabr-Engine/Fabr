@@ -269,6 +269,9 @@ function Q.Slerp(a, b, t)
   return quat(a.x * wa + bx * wb, a.y * wa + by * wb, a.z * wa + bz * wb, a.w * wa + bw * wb)
 end
 function Q.LookRotation(forward)
+  if forward.magnitude < 1e-6 then
+    return quat(0, 0, 0, 1)
+  end
   forward = forward.normalized
   local up = Vector3.up
   if math.abs(V3.Dot(forward, up)) > 0.999 then
@@ -335,8 +338,21 @@ Mathf = {
   Log10 = math.log10,
   Floor = math.floor,
   Ceil = math.ceil,
-  Sign = function(x) return x > 0 and 1 or (x < 0 and -1 or 0) end,
-  Round = function(x) return math.floor(x + 0.5) end,
+  Sign = function(x) return x >= 0 and 1 or -1 end,
+  Round = function(x)
+    local f = math.floor(x)
+    local d = x - f
+    if d > 0.5 then
+      return f + 1
+    end
+    if d < 0.5 then
+      return f
+    end
+    if f % 2 == 0 then
+      return f
+    end
+    return f + 1
+  end,
 }
 function Mathf.Clamp(v, lo, hi)
   if v < lo then return lo elseif v > hi then return hi end
@@ -535,7 +551,13 @@ local function wrap_transform(h)
 end
 transform_mt.__index = function(self, key)
   local h = self._h
-  if key == "position" then
+  if key == "gameObject" then
+    return wrap_gameobject(h)
+  elseif key == "transform" then
+    return self
+  elseif key == "name" then
+    return F.get_name(h)
+  elseif key == "position" then
     return vec(F.get_position(h))
   elseif key == "localPosition" then
     return vec(F.get_local_position(h))
@@ -560,9 +582,9 @@ transform_mt.__index = function(self, key)
     if p == nil then
       return nil
     end
-    return wrap_gameobject(p)
+    return wrap_transform(p)
   elseif key == "root" then
-    return wrap_gameobject(F.get_root(h))
+    return wrap_transform(F.get_root(h))
   elseif key == "childCount" then
     return F.get_child_count(h)
   elseif key == "GetChild" then
@@ -571,7 +593,7 @@ transform_mt.__index = function(self, key)
       if c == nil then
         return nil
       end
-      return wrap_gameobject(c)
+      return wrap_transform(c)
     end
   elseif key == "Find" then
     return function(self, name)
@@ -579,7 +601,7 @@ transform_mt.__index = function(self, key)
       if c == nil then
         return nil
       end
-      return wrap_gameobject(c)
+      return wrap_transform(c)
     end
   elseif key == "Translate" then
     return function(self, x, y, z)
@@ -612,9 +634,14 @@ transform_mt.__index = function(self, key)
   end
   return nil
 end
+transform_mt.__eq = function(a, b)
+  return a._h == b._h
+end
 transform_mt.__newindex = function(self, key, value)
   local h = self._h
-  if key == "position" then
+  if key == "name" then
+    F.set_name(h, tostring(value))
+  elseif key == "position" then
     F.set_position(h, value.x or 0, value.y or 0, value.z or 0)
   elseif key == "localPosition" then
     F.set_local_position(h, value.x or 0, value.y or 0, value.z or 0)
@@ -1072,6 +1099,16 @@ Destroy = Object.Destroy
 
 local coroutines = {}
 local next_coroutine_id = 1
+local current_frame = -1
+local current_fixed = -1
+
+function __fabr_step_begin(mode, id)
+  if mode == "frame" then
+    current_frame = id
+  else
+    current_fixed = id
+  end
+end
 
 function WaitForSeconds(seconds)
   return { _fabr_kind = "seconds", _fabr_wait = seconds or 0 }
@@ -1106,6 +1143,11 @@ local function resume_coroutine(entry, ...)
     entry.kind = "frame"
     entry.wait = 0
   end
+  if entry.kind == "fixed" then
+    entry.eligible_fixed = current_fixed + 1
+  else
+    entry.eligible_frame = current_frame + 1
+  end
 end
 
 function StartCoroutine(fn, ...)
@@ -1119,7 +1161,15 @@ function StartCoroutine(fn, ...)
   end
   local id = next_coroutine_id
   next_coroutine_id = next_coroutine_id + 1
-  local entry = { co = co, wait = 0, kind = "frame", dead = false, handle = id }
+  local entry = {
+    co = co,
+    wait = 0,
+    kind = "frame",
+    dead = false,
+    handle = id,
+    eligible_frame = current_frame + 1,
+    eligible_fixed = current_fixed + 1,
+  }
   coroutines[id] = entry
   resume_coroutine(entry, ...)
   return id
@@ -1150,21 +1200,17 @@ function __fabr_tick_coroutines(dt, mode)
     local entry = coroutines[id]
     if entry and not entry.dead then
       if entry.kind == "fixed" then
-        if mode == "fixed" then
+        if mode == "fixed" and current_fixed >= (entry.eligible_fixed or 0) then
           resume_coroutine(entry)
         end
-      elseif entry.kind == "seconds" then
-        if mode == "frame" then
+      elseif mode == "frame" and current_frame >= (entry.eligible_frame or 0) then
+        if entry.kind == "seconds" then
           entry.wait = entry.wait - dt
           if entry.wait <= 0 then
             resume_coroutine(entry)
           end
-        end
-      elseif mode == "frame" then
-        if entry.wait <= 0 then
-          resume_coroutine(entry)
         else
-          entry.wait = entry.wait - dt
+          resume_coroutine(entry)
         end
       end
     end

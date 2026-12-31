@@ -265,6 +265,10 @@ namespace Fabr
 
         public static Quaternion LookRotation(Vector3 forward)
         {
+            if (forward == null || forward.sqrMagnitude < 1e-12f)
+            {
+                return identity;
+            }
             forward = forward.normalized;
             Vector3 up = Math.Abs(Vector3.Dot(forward, Vector3.up)) > 0.999f ? Vector3.forward : Vector3.up;
             Vector3 right = Vector3.Cross(up, forward).normalized;
@@ -358,8 +362,8 @@ namespace Fabr
         public static float Log10(float v) => (float)Math.Log10(v);
         public static float Floor(float v) => (float)Math.Floor(v);
         public static float Ceil(float v) => (float)Math.Ceiling(v);
-        public static float Round(float v) => (float)Math.Floor(v + 0.5f);
-        public static float Sign(float v) => v > 0f ? 1f : (v < 0f ? -1f : 0f);
+        public static float Round(float v) => (float)Math.Round(v, MidpointRounding.ToEven);
+        public static float Sign(float v) => v >= 0f ? 1f : -1f;
 
         public static float Clamp(float v, float min, float max) => v < min ? min : (v > max ? max : v);
         public static float Clamp01(float v) => Clamp(v, 0f, 1f);
@@ -1748,6 +1752,8 @@ namespace Fabr
             public bool WaitingFrame;
             public bool WaitingFixed;
             public object Conditional;
+            public int LastFrame = int.MinValue;
+            public float LastFixed = float.NaN;
             public bool Done;
         }
         private static readonly Dictionary<long, List<CoroutineState>> Coroutines = new();
@@ -1884,6 +1890,8 @@ namespace Fabr
                 Coroutines[owner] = list;
             }
             list.Add(state);
+            state.LastFrame = Time.frameCount;
+            state.LastFixed = Time.fixedTime;
             StepCoroutine(state);
             return state.handle;
         }
@@ -1969,18 +1977,20 @@ namespace Fabr
                 }
                 if (fixedTick)
                 {
-                    if (!state.WaitingFixed)
+                    if (!state.WaitingFixed || state.LastFixed == Time.fixedTime)
                     {
                         continue;
                     }
                     state.WaitingFixed = false;
+                    state.LastFixed = Time.fixedTime;
                 }
                 else
                 {
-                    if (state.WaitingFixed)
+                    if (state.WaitingFixed || state.LastFrame == Time.frameCount)
                     {
                         continue;
                     }
+                    state.LastFrame = Time.frameCount;
                     if (state.WaitingFrame)
                     {
                         state.WaitingFrame = false;

@@ -54,9 +54,10 @@ if let Some(cube) = ctx.create_primitive("Cube") {
 ```
 
 Component objects returned by `GetComponent` (audio source, camera, light, rigidbody,
-mesh renderer, sprite renderer) expose the common `Component` properties: `gameObject` (the
-owning GameObject wrapper), `transform` and `name` (writable, proxies the GameObject name), in
-Lua and C#.
+mesh renderer, sprite renderer) and the `Transform` wrapper (returned by `transform`,
+`transform.parent`, `transform.root`, `GetChild` and `Find`) expose the common `Component`
+properties: `gameObject` (the owning GameObject wrapper), `transform` and `name` (writable,
+proxies the GameObject name), in Lua and C#.
 
 ## Transform
 
@@ -75,11 +76,11 @@ quaternion value type in Lua or Rust, and C# `Quaternion` is not implemented yet
 | `localScale` | `transform.localScale` | `transform.localScale` | `scale()` / `set_scale(v)` |
 | `lossyScale` | `transform.lossyScale` | `transform.lossyScale` | `lossy_scale(h)` |
 | `forward` / `right` / `up` | `transform.forward` etc. | same | `forward()`, `right()`, `up()` |
-| `parent` | `transform.parent` | `transform.parent` | `ctx.parent(h)` / `ctx.set_parent(h, parent, stays)` |
-| `root` | `transform.root` | `transform.root` | `ctx.root(h)` |
+| `parent` | `transform.parent` (Transform) | `transform.parent` | `ctx.parent(h)` / `ctx.set_parent(h, parent, stays)` |
+| `root` | `transform.root` (Transform) | `transform.root` | `ctx.root(h)` |
 | `childCount` | `transform.childCount` | `transform.childCount` | `ctx.child_count(h)` |
-| `GetChild(i)` | `transform:GetChild(i)` | `transform.GetChild(i)` | `ctx.child(h, i)` |
-| `Find(name)` | `transform:Find(name)` | `transform.Find(name)` | `ctx.find_child(h, name)` |
+| `GetChild(i)` | `transform:GetChild(i)` (Transform) | `transform.GetChild(i)` | `ctx.child(h, i)` |
+| `Find(name)` | `transform:Find(name)` (Transform) | `transform.Find(name)` | `ctx.find_child(h, name)` |
 | `Translate(delta)` | `transform:Translate(x, y, z)` | `transform.Translate(v)` | `translate(v)` |
 | `Rotate(euler)` | `transform:Rotate(x, y, z)` | `transform.Rotate(v)` | `rotate(e)` |
 | `TransformPoint(p)` | `transform:TransformPoint(v)` | `transform.TransformPoint(v)` | `transform_point(p)` |

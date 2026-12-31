@@ -681,7 +681,7 @@ function Start()
   cube:AddComponent("Rigidbody")
   Debug.Log("has rigidbody " .. tostring(cube:HasComponent("Rigidbody")))
   root:SetActive(false)
-  Debug.Log("active in hierarchy " .. tostring(child.activeInHierarchy))
+  Debug.Log("active in hierarchy " .. tostring(child.gameObject.activeInHierarchy))
 end
 function Update() end
 "#,
@@ -2533,6 +2533,22 @@ public class Coroutines : FabrBehaviour
             rt.execute(Op::GetMouseButton, &[Value::Num(3.0)]).is_err(),
             "only buttons 0..2 exist"
         );
+        rt.input_press(119);
+        rt.input_mouse_press(0);
+        rt.input_clear();
+        assert_eq!(
+            rt.execute(Op::GetKey, &[Value::Num(119.0)]).unwrap(),
+            Value::Bool(false)
+        );
+        assert_eq!(
+            rt.execute(Op::GetMouseButton, &[Value::Num(0.0)]).unwrap(),
+            Value::Bool(false)
+        );
+        assert_eq!(
+            rt.execute(Op::GetAxis, &[Value::Str("Vertical".into())])
+                .unwrap(),
+            Value::Num(0.0)
+        );
     }
 
     #[test]
@@ -3458,5 +3474,200 @@ function Update() end
             "{logs:?}"
         );
         let _ = std::fs::remove_file(&path);
+    }
+    #[test]
+    fn lua_coroutine_started_in_update_does_not_resume_twice_in_one_frame() {
+        let path = temp_script(
+            "coro_frame.lua",
+            r#"
+local started = false
+function Update()
+  Debug.Log("u" .. Time.frameCount)
+  if not started then
+    started = true
+    StartCoroutine(function()
+      Debug.Log("c1 " .. Time.frameCount)
+      coroutine.yield(nil)
+      Debug.Log("c2 " .. Time.frameCount)
+      coroutine.yield(WaitForSeconds(0.001))
+      Debug.Log("c3 " .. Time.frameCount)
+    end)
+  end
+end
+"#,
+        );
+        let scene = scripted_scene(&path);
+        let mut engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        engine.update(0.02);
+        let logs = engine.logs();
+        assert!(logs.contains(&"c1 1.0".to_owned()), "{logs:?}");
+        assert!(
+            !logs.contains(&"c2 1.0".to_owned()),
+            "no same-frame resume: {logs:?}"
+        );
+        engine.update(0.02);
+        let logs = engine.logs();
+        assert!(logs.contains(&"c2 2.0".to_owned()), "{logs:?}");
+        assert!(
+            !logs.contains(&"c3 2.0".to_owned()),
+            "short WaitForSeconds waits a frame: {logs:?}"
+        );
+        engine.update(0.02);
+        let logs = engine.logs();
+        assert!(logs.contains(&"c3 3.0".to_owned()), "{logs:?}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn csharp_coroutine_started_in_update_does_not_resume_twice_in_one_frame() {
+        let path = temp_script(
+            "CoroFrame.cs",
+            r#"
+using System.Collections;
+using Fabr;
+
+public class CoroFrame : FabrBehaviour
+{
+    private bool started;
+
+    public override void Update()
+    {
+        if (!started)
+        {
+            started = true;
+            StartCoroutine(Run());
+        }
+    }
+
+    private IEnumerator Run()
+    {
+        Debug.Log("cs c1 " + Time.frameCount);
+        yield return null;
+        Debug.Log("cs c2 " + Time.frameCount);
+        yield return new WaitForSeconds(0.001f);
+        Debug.Log("cs c3 " + Time.frameCount);
+    }
+}
+"#,
+        );
+        let scene = scripted_scene(&path);
+        let mut engine = ScriptEngine::new(&scene);
+        if engine.errors().iter().any(|e| e.contains("dotnet")) {
+            let _ = std::fs::remove_file(&path);
+            return;
+        }
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        engine.update(0.02);
+        let logs = engine.logs();
+        assert!(logs.contains(&"cs c1 1".to_owned()), "{logs:?}");
+        assert!(
+            !logs.contains(&"cs c2 1".to_owned()),
+            "no same-frame resume: {logs:?}"
+        );
+        engine.update(0.02);
+        let logs = engine.logs();
+        assert!(logs.contains(&"cs c2 2".to_owned()), "{logs:?}");
+        assert!(!logs.contains(&"cs c3 2".to_owned()), "{logs:?}");
+        engine.update(0.02);
+        let logs = engine.logs();
+        assert!(logs.contains(&"cs c3 3".to_owned()), "{logs:?}");
+        let _ = std::fs::remove_file(&path);
+    }
+    #[test]
+    fn lua_transform_hierarchy_returns_transform_wrappers() {
+        let path = temp_script(
+            "transform_wrap.lua",
+            r#"
+function Start()
+  Debug.Log("p " .. transform.parent.name .. " pp " .. transform.parent.parent.name .. " root " .. transform.root.name)
+  Debug.Log("gc " .. transform.parent:GetChild(0).name .. " find " .. string.format("%.1f", transform.parent:Find("Leaf").localPosition.z))
+  Debug.Log("go " .. transform.gameObject.name .. " same " .. tostring(transform.parent:GetChild(0).transform == transform.parent:GetChild(0)))
+end
+function Update() end
+"#,
+        );
+        let mut scene = Scene::new("t");
+        let root = scene.create_object("Root", None);
+        let mid = scene.create_object("Mid", Some(root));
+        let leaf = scene.create_object("Leaf", Some(mid));
+        scene.object_mut(leaf).unwrap().transform_mut().position = Vec3::new(0.0, 0.0, 1.5);
+        scene
+            .object_mut(leaf)
+            .unwrap()
+            .add_component(Component::Script(ScriptComponent {
+                script: path.to_string_lossy().into_owned(),
+            }));
+        let engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert!(
+            logs.contains(&"p Mid pp Root root Root".to_owned()),
+            "{logs:?}"
+        );
+        assert!(logs.contains(&"gc Leaf find 1.5".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"go Leaf same true".to_owned()), "{logs:?}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn lua_and_csharp_mathf_edge_values() {
+        let lua_path = temp_script(
+            "math_edge.lua",
+            r#"
+function Start()
+  Debug.Log("sign " .. Mathf.Sign(0) .. " " .. Mathf.Sign(-2) .. " " .. Mathf.Sign(3))
+  Debug.Log("round " .. Mathf.Round(0.5) .. " " .. Mathf.Round(1.5) .. " " .. Mathf.Round(-1.5) .. " " .. Mathf.Round(2.4))
+  local q = Quaternion.LookRotation(Vector3.zero)
+  local v = q * Vector3.right
+  Debug.Log(string.format("look %.1f %.1f %.1f", v.x, v.y, v.z))
+  Debug.Log("angle " .. Vector3.Angle(Vector3(0, 0, 0), Vector3(1, 0, 0)))
+end
+function Update() end
+"#,
+        );
+        let scene = scripted_scene(&lua_path);
+        let engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert!(logs.contains(&"sign 1 -1 1".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"round 0 2 -2 2".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"look 1.0 0.0 0.0".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"angle 0".to_owned()), "{logs:?}");
+        let _ = std::fs::remove_file(&lua_path);
+
+        let cs_path = temp_script(
+            "MathEdge.cs",
+            r#"
+using System.Globalization;
+using Fabr;
+
+public class MathEdge : FabrBehaviour
+{
+    public override void Start()
+    {
+        Debug.Log("cs sign " + Mathf.Sign(0f) + " " + Mathf.Sign(-2f) + " " + Mathf.Sign(3f));
+        Debug.Log("cs round " + Mathf.Round(0.5f) + " " + Mathf.Round(1.5f) + " " + Mathf.Round(-1.5f) + " " + Mathf.Round(2.4f));
+        Quaternion q = Quaternion.LookRotation(Vector3.zero);
+        Vector3 v = q * Vector3.right;
+        Debug.Log("cs look " + v.x.ToString("0.0", CultureInfo.InvariantCulture) + " " + v.y.ToString("0.0", CultureInfo.InvariantCulture) + " " + v.z.ToString("0.0", CultureInfo.InvariantCulture));
+    }
+
+    public override void Update() { }
+}
+"#,
+        );
+        let scene = scripted_scene(&cs_path);
+        let engine = ScriptEngine::new(&scene);
+        if engine.errors().iter().any(|e| e.contains("dotnet")) {
+            let _ = std::fs::remove_file(&cs_path);
+            return;
+        }
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert!(logs.contains(&"cs sign 1 -1 1".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"cs round 0 2 -2 2".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"cs look 1.0 0.0 0.0".to_owned()), "{logs:?}");
+        let _ = std::fs::remove_file(&cs_path);
     }
 }

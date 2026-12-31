@@ -365,3 +365,27 @@ The last clean measurements (step 6/7/follow-up 3, before 16:06) were 10k 0.75â€
 
 Suite: 122 tests pass, clippy/fmt clean. Benchmark still contended by the background game
 (load ~8, GPU shared); re-measure when idle.
+
+## CodeRabbit PR #12 minor findings (15) â€” second round
+
+Fixed:
+- Lua coroutine frame/fixed waits now carry eligibility (frame id / fixed step id): coroutines
+  started in Update/FixedUpdate no longer resume twice in the same frame; WaitForSeconds does
+  not tick in the yielding frame. Same-frame guard added to the C# scheduler via LastFrame /
+  LastFixed stamps. Tests: `lua_coroutine_started_in_update_does_not_resume_twice_in_one_frame`,
+  `csharp_coroutine_started_in_update_does_not_resume_twice_in_one_frame`.
+- `Quaternion.LookRotation(Vector3.zero)` returns identity (Lua + C#).
+- Lua `Transform` accessors `parent`/`root`/`GetChild`/`Find` return Transform wrappers (with
+  `gameObject`, `transform`, `name` and `__eq`); existing tests updated to Unity semantics.
+- `Mathf.Sign(0) == 1` and `Mathf.Round` ties-to-even (Lua + C#). Tests in
+  `lua_and_csharp_mathf_edge_values`.
+- Docs/examples: ABI v5, "automatic capture" wording (needs display), `--bin fabr_build`
+  commands, Rust `ctx.axis_raw`, Lua Random call parentheses, `lua_material` renderer lookup
+  moved to Start (hot reload safe).
+- Binary varint: 10th byte must be 0/1 (overflow rejected); test
+  `binary_varint_rejects_tenth_byte_overflow`.
+- Cook: scene name collision is an error; tree copy skips symlinks (no escaping the project).
+  Tests `cook_rejects_scene_name_collision`, `cook_skips_symlinks_in_trees`.
+- Player: `WindowEvent::Focused(false)` clears held input on Vulkan and GL handlers.
+
+Suite: 129 tests pass, clippy/fmt clean.

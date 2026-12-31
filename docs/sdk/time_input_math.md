@@ -33,7 +33,7 @@ arrows 273â€“276, `LeftShift` = 304, `F1` = 282, `Space` = 32, `Escape` = 27, â€
 | `Input.GetKeyDown(k)` | `Input.GetKeyDown(KeyCode.W)` | `Input.GetKeyDown(KeyCode.W)` | `ctx.key_down(119)` |
 | `Input.GetKeyUp(k)` | `Input.GetKeyUp(KeyCode.W)` | `Input.GetKeyUp(KeyCode.W)` | `ctx.key_up(119)` |
 | `Input.GetAxis("Horizontal")` | `Input.GetAxis("Horizontal")` | `Input.GetAxis("Horizontal")` | `ctx.axis("Horizontal")` |
-| `Input.GetAxisRaw("Vertical")` | `Input.GetAxisRaw("Vertical")` | `Input.GetAxisRaw("Vertical")` | `ctx.axis("Vertical")` |
+| `Input.GetAxisRaw("Vertical")` | `Input.GetAxisRaw("Vertical")` | `Input.GetAxisRaw("Vertical")` | `ctx.axis_raw("Vertical")` |
 | `Input.anyKey` | `Input.anyKey()` | `Input.anyKey` | `ctx.any_key()` |
 | `Input.anyKeyDown` | `Input.anyKeyDown()` | `Input.anyKeyDown` | `ctx.any_key_down()` |
 | `Input.GetMouseButton(b)` | `Input.GetMouseButton(b)` | `Input.GetMouseButton(b)` | `ctx.mouse_button(b)` |
@@ -99,14 +99,18 @@ C# `Quaternion` has `identity` and the same static methods.
 `PI`, `Infinity`, `NegativeInfinity`, `Deg2Rad`, `Rad2Deg`, `Epsilon`, `Abs`, `Min`, `Max`,
 `Clamp`, `Clamp01`, `Lerp`, `LerpUnclamped`, `InverseLerp`, `MoveTowards`, `Sin`, `Cos`,
 `Tan`, `Asin`, `Acos`, `Atan`, `Atan2`, `Sqrt`, `Pow`, `Exp`, `Log`, `Log10`, `Floor`,
-`Ceil`, `Round`, `Sign`, `Repeat`, `PingPong`, `Approximately`, `SmoothStep`.
+`Ceil`, `Round`, `Sign`, `Repeat`, `PingPong`, `Approximately`, `SmoothStep`. `Mathf.Sign(0)`
+returns `1` and `Mathf.Round` rounds exact halves to the nearest even integer, matching Unity.
 
 ### Random
 
-`Random.value`, `Random.Range(min, max)` (integer overload returns an integer in `[min, max)`,
-float overload returns a float in `[min, max]`), `Random.InitState(seed)`, `insideUnitCircle`,
-`onUnitSphere`, `insideUnitSphere`. Lua uses a per-state LCG (deterministic across runs); C#
-uses `System.Random`. Not tied to the engine (no `Random.rotation`).
+Lua: `Random.value()`, `Random.Range(min, max)` (integer arguments return an integer in
+`[min, max)`, float arguments return a float in `[min, max]`), `Random.InitState(seed)`,
+`Random.insideUnitCircle()`, `Random.onUnitSphere()`, `Random.insideUnitSphere()`.
+C#: the same names as properties/methods (`Random.value`, `Random.Range(...)`,
+`Random.insideUnitCircle`, `Random.onUnitSphere`, `Random.insideUnitSphere`, `Random.InitState`).
+Lua uses a per-state LCG (deterministic across runs); C# uses `System.Random`. Not tied to the
+engine (no `Random.rotation`).
 
 ### Color
 

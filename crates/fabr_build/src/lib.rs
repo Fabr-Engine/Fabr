@@ -182,7 +182,10 @@ fn copy_tree(
     files: &mut Vec<CookedFile>,
 ) -> Result<(), String> {
     let dir = source_root.join(tree);
-    if !dir.is_dir() {
+    let Ok(root_meta) = std::fs::symlink_metadata(&dir) else {
+        return Ok(());
+    };
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
         return Ok(());
     }
     let mut stack = vec![dir];
@@ -193,9 +196,15 @@ fn copy_tree(
             .flatten()
         {
             let path = entry.path();
-            if path.is_dir() {
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
                 stack.push(path);
-            } else if path.is_file() {
+            } else if meta.is_file() {
                 let rel = path
                     .strip_prefix(source_root)
                     .map_err(|e| format!("strip prefix {}: {e}", path.display()))?
@@ -225,6 +234,16 @@ pub fn cook(source_root: &Path, scene_path: &Path, out_dir: &Path) -> Result<Coo
         .and_then(|n| n.to_str())
         .ok_or_else(|| format!("invalid scene path {}", scene_path.display()))?;
     let scene_rel = format!("scenes/{scene_name}");
+    if let Ok(existing) = std::fs::canonicalize(source_root.join("scenes").join(scene_name))
+        && let Ok(entry) = std::fs::canonicalize(scene_path)
+        && existing != entry
+    {
+        return Err(format!(
+            "scene name collision: {} and {} both cook to {scene_rel}",
+            scene_path.display(),
+            existing.display()
+        ));
+    }
 
     if out_dir.exists() {
         std::fs::remove_dir_all(out_dir)
@@ -661,6 +680,56 @@ mod tests {
         let manifest = PackageManifest::load(&out.join("game.fabr")).unwrap();
         assert_eq!(manifest.runtimes, vec!["lua".to_owned(), "cs".to_owned()]);
         let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+    #[test]
+    fn cook_rejects_scene_name_collision() {
+        let root = temp_root("cook-collide");
+        let out = temp_root("cook-collide-out");
+        std::fs::create_dir_all(root.join("scenes")).unwrap();
+        std::fs::create_dir_all(root.join("examples")).unwrap();
+        let mut other = Scene::new("other");
+        other.create_object("Other", None);
+        other.save(&root.join("scenes/dup.ember")).unwrap();
+        let mut entry = Scene::new("entry");
+        entry.create_object("Entry", None);
+        let entry_path = root.join("examples/dup.ember");
+        entry.save(&entry_path).unwrap();
+        let err = cook(&root, &entry_path, &out).unwrap_err();
+        assert!(err.contains("collision"), "{err}");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cook_skips_symlinks_in_trees() {
+        let root = temp_root("cook-link");
+        let outside = temp_root("cook-link-outside");
+        let out = temp_root("cook-link-out");
+        std::fs::create_dir_all(root.join("scenes")).unwrap();
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), b"secret").unwrap();
+        let mut entry = Scene::new("entry");
+        entry.create_object("Entry", None);
+        let entry_path = root.join("scenes/entry.ember");
+        entry.save(&entry_path).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("assets/linked_dir")).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), root.join("assets/linked.txt"))
+            .unwrap();
+        std::fs::write(root.join("assets/real.txt"), b"ok").unwrap();
+        let report = cook(&root, &entry_path, &out).unwrap();
+        let paths: Vec<&str> = report.files.iter().map(|f| f.path.as_str()).collect();
+        assert!(paths.contains(&"assets/real.txt"), "{paths:?}");
+        assert!(
+            !paths.iter().any(|p| p.contains("linked")),
+            "symlinks must not be followed: {paths:?}"
+        );
+        assert!(!out.join("assets/linked_dir/secret.txt").exists());
+        assert!(!out.join("assets/linked.txt").exists());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
         let _ = std::fs::remove_dir_all(&out);
     }
 }

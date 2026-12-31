@@ -104,12 +104,35 @@ impl LuaBehaviour {
         Ok(())
     }
 
+    fn notify_step(&self, mode: &str, id: u64) -> Result<(), String> {
+        let hook: Option<Function> = self
+            .lua
+            .globals()
+            .get("__fabr_step_begin")
+            .map_err(lua_err)?;
+        if let Some(hook) = hook {
+            hook.call::<()>((mode, id as f64))
+                .map_err(|e| format!("{}: {e}", self.path.display()))?;
+        }
+        Ok(())
+    }
+
     pub fn update(&self, runtime: &Runtime) -> Result<(), String> {
+        let frame = runtime.with_state(|s| s.frame_count);
+        self.notify_step("frame", frame)?;
         call_hook(&self.lua, "Update", ()).map_err(|e| format!("{}: {e}", self.path.display()))?;
         self.tick_coroutines(runtime, "frame")
     }
 
     pub fn fixed_update(&self, runtime: &Runtime) -> Result<(), String> {
+        let fixed_step = runtime.with_state(|s| {
+            if s.fixed_delta_time > 0.0 {
+                (s.fixed_time / s.fixed_delta_time).round() as u64
+            } else {
+                0
+            }
+        });
+        self.notify_step("fixed", fixed_step)?;
         call_hook(&self.lua, "FixedUpdate", ())
             .map_err(|e| format!("{}: {e}", self.path.display()))?;
         self.tick_coroutines(runtime, "fixed")

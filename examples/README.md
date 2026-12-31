@@ -12,11 +12,11 @@ relative to the repository root, so cook from the repository root.
 Run an example:
 
 ```sh
-cargo run --release -p fabr_build -- examples/lua_material/scene.ember /tmp/opencode/ex-lua
+cargo run --release -p fabr_build --bin fabr_build -- examples/lua_material/scene.ember /tmp/opencode/ex-lua
 cd /tmp/opencode/ex-lua && ./fabr_player
 ```
 
-Headless check (captures one frame and exits):
+Automatic capture (renders a window and writes one frame, then exits; needs a display or a configured virtual display such as Xvfb):
 
 ```sh
 cd /tmp/opencode/ex-lua
@@ -38,5 +38,5 @@ mkdir -p assets/scripts && cp target/release/libfabr_spin.so assets/scripts/spin
 ```
 
 Rust plugins implement `fabr_script::plugin::Behaviour` (`new`, `awake`, `start`,
-`fixed_update`, `update`, `on_destroy`, `on_trigger_enter/exit`) and export the ABI v3 entry
+`fixed_update`, `late_update`, `on_destroy`, `on_trigger_*`, `on_collision_*`) and export the ABI v5 entry
 points with `export_behaviour!(Type)`.

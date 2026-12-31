@@ -292,6 +292,23 @@ mod tests {
     }
 
     #[test]
+    fn binary_varint_rejects_tenth_byte_overflow() {
+        let base = Scene::new("a").to_binary();
+        assert_eq!(base.len(), 24, "empty scene layout");
+        let mut overflow = base[..22].to_vec();
+        overflow.extend_from_slice(&[0x80; 9]);
+        overflow.push(0x02);
+        overflow.extend_from_slice(&base[23..]);
+        assert!(Scene::from_binary(&overflow).is_err());
+        let mut valid = base[..22].to_vec();
+        valid.extend_from_slice(&[0x80; 9]);
+        valid.push(0x01);
+        valid.extend_from_slice(&base[23..]);
+        let scene = Scene::from_binary(&valid).unwrap();
+        assert_eq!(scene.next_id, 1 << 63);
+    }
+
+    #[test]
     fn binary_rejects_truncated_and_corrupt_input() {
         let bytes = full_scene().to_binary();
         assert!(Scene::from_binary(&bytes[..bytes.len() - 3]).is_err());

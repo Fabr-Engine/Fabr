@@ -54,7 +54,7 @@ end
 ## Cook and run a game
 
 ```sh
-cargo run --release -p fabr_build -- examples/collect/scene.ember /tmp/opencode/collect
+cargo run --release -p fabr_build --bin fabr_build -- examples/collect/scene.ember /tmp/opencode/collect
 cd /tmp/opencode/collect && ./fabr_player
 ```
 
@@ -67,7 +67,7 @@ Player options (environment variables):
 
 - `FABR_BACKEND=gl` — OpenGL backend instead of Vulkan.
 - `FABR_AUDIO=0` — no audio device.
-- `FABR_PLAYER_SHOT=out.png FABR_PLAYER_SHOT_FRAME=60` — capture a frame and exit.
+- `FABR_PLAYER_SHOT=out.png FABR_PLAYER_SHOT_FRAME=60` — render a frame to a PNG and exit (still opens a window, so it needs a display or virtual display).
 - `FABR_PLAYER_FRAMES=n` — exit after `n` frames.
 - `FABR_PLAYER_BENCH=1 FABR_PLAYER_BENCH_FRAMES=200 FABR_PLAYER_BENCH_NOSYNC=1` — benchmark
   reporter (`BENCH`, `BENCH_PHASES`, `BENCH_PASSES` lines).

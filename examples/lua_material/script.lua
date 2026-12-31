@@ -1,11 +1,8 @@
 local renderer
 local t = 0
 
-function Awake()
-  renderer = gameObject:GetComponent("MeshRenderer")
-end
-
 function Start()
+  renderer = gameObject:GetComponent("MeshRenderer")
   Debug.Log("lua_material: start on " .. gameObject.name)
   renderer.color = Vector3(0.9, 0.35, 0.2)
   renderer.metallic = 0.4

@@ -787,6 +787,9 @@ impl ApplicationHandler for Player {
                     renderer.resize(size.width, size.height);
                 }
             }
+            WindowEvent::Focused(false) => {
+                self.engine.runtime().input_clear();
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key
                     && let Some(key) = unity_keycode(code)
@@ -1335,6 +1338,9 @@ impl ApplicationHandler for GlApp {
                         ElementState::Released => runtime.input_mouse_release(index),
                     }
                 }
+            }
+            WindowEvent::Focused(false) => {
+                self.engine.runtime().input_clear();
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key
