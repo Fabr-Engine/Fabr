@@ -32,7 +32,7 @@ jobs:
       github_action_config.auto_review: "true"
       github_action_config.auto_describe: "true"
       github_action_config.auto_improve: "true"
-      github_action_config.handle_push_trigger: "false"
+      github_action_config.handle_push_trigger: "true"
       github_action_config.push_commands: '["/review"]'
     steps:
       - uses: actions/checkout@v5
