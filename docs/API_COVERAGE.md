@@ -1,0 +1,212 @@
+# Unity API coverage
+
+Legend: **done** = implemented, tested and documented; **partial** = some of the area works
+(what is missing is listed); **missing** = not implemented.
+
+Names and signatures follow Unity's Scripting API where they fit. Divergences are listed in
+the Notes column.
+
+## Core objects
+
+| Area | Status | Notes |
+|---|---|---|
+| `Object` (name, Instantiate, Destroy) | done | `Object.Instantiate` / `Object.Destroy` in Lua, C#, Rust. Destroying a parent destroys its children. |
+| `Object.FindObjectOfType` / `FindObjectsOfType` | missing | |
+| `GameObject` (name, transform, activeSelf, SetActive, Find, AddComponent, GetComponent) | partial | `name`, `transform`, `Find`, `GetComponent("AudioSource")` exist in Lua/C#/Rust; `SetActive`, runtime creation and general `AddComponent`/`GetComponent` missing. |
+| `GameObject` tags and layers | missing | |
+| `GameObject.CompareTag` | missing | |
+| `Component` (`gameObject`, `transform`, `name`) | done | Component handles are the owning `GameObject` handle. |
+| `Behaviour.enabled` / `isActiveAndEnabled` | missing | |
+| `ScriptableObject` | missing | |
+
+## Scripting lifecycle
+
+| Area | Status | Notes |
+|---|---|---|
+| `Awake` | missing | |
+| `Start` | done | |
+| `Update` | done | `Time.deltaTime` is clamped to 0.3333 s (Unity `maximumDeltaTime`). |
+| `FixedUpdate` | done | Fixed 0.02 s step, physics stepped before `FixedUpdate`. |
+| `OnDestroy` | missing | |
+| `OnEnable` / `OnDisable` | missing | |
+| `LateUpdate` | missing | |
+| `OnTriggerEnter` / `OnTriggerExit` | done | Argument is the other `GameObject`. |
+| `OnTriggerStay` | missing | |
+| `OnCollisionEnter` / `Exit` / `Stay` | missing | |
+| Coroutines (`StartCoroutine`, `WaitForSeconds`, …) | missing | |
+| `Invoke` / `InvokeRepeating` / `CancelInvoke` | missing | |
+| Script hosts | done | Lua 5.4, C# (Roslyn + hostfxr), Rust cdylib; hot reload in the editor. |
+
+## Transform and hierarchy
+
+| Area | Status | Notes |
+|---|---|---|
+| `Transform.position` / `localPosition` | partial | Stored position is treated as world space; `localPosition` does not compensate for the parent. |
+| `Transform.rotation` / `localRotation` | partial | Local Euler degrees (inspector order, Z then X then Y); parent rotation is not composed. |
+| `Transform.eulerAngles` / `localEulerAngles` | partial | Same as `rotation` / `localRotation` (degrees). |
+| `Transform.localScale` / `scale` / `lossyScale` | partial | `localScale` (alias `scale`); `lossyScale` is not exposed separately. |
+| `Transform.forward` / `right` / `up` | missing | |
+| `Transform.parent` / `SetParent` / `root` | missing | Hierarchy exists in scene/world data and rendering; no script API. |
+| `Transform.childCount` / `GetChild` | missing | |
+| `Transform.Find` | missing | |
+| `Transform.Translate` / `Rotate` | done | `Translate` moves in local space; `Rotate` takes Euler degrees. |
+| `Transform.RotateAround` / `LookAt` | missing | |
+| `Transform.TransformPoint` / `InverseTransformPoint` | missing | |
+| `Transform.TransformDirection` / `InverseTransformDirection` | missing | |
+| `Transform.IsChildOf` / `DetachChildren` | missing | |
+
+## Time
+
+| Area | Status | Notes |
+|---|---|---|
+| `Time.deltaTime` / `Time.time` | done | |
+| `Time.fixedDeltaTime` / `Time.fixedTime` | missing | |
+| `Time.unscaledTime` / `Time.unscaledDeltaTime` | missing | |
+| `Time.timeScale` | missing | |
+| `Time.frameCount` | missing | |
+| `Time.realtimeSinceStartup` | missing | |
+| `Time.maximumDeltaTime` | partial | Fixed at 0.3333 s, not writable. |
+
+## Input
+
+| Area | Status | Notes |
+|---|---|---|
+| `Input.GetKey` / `GetKeyDown` / `GetKeyUp` | missing | |
+| `Input.GetAxis` / `GetAxisRaw` | missing | |
+| `Input.anyKey` / `anyKeyDown` | missing | |
+| `Input.GetMouseButton` / `mousePosition` | missing | |
+| `Input.GetButton` / joystick axes | missing | |
+| Touch input | missing | |
+| New Input System (`InputAction`, …) | missing | |
+
+## Math
+
+| Area | Status | Notes |
+|---|---|---|
+| `Vector3` | partial | Constructor and fields in Lua and C#; no operators or vector math methods. |
+| `Vector2` | partial | Rust/engine `Vec2`; Lua/C# `Vector2` missing. |
+| `Quaternion` | missing | |
+| `Mathf` | missing | |
+| `Matrix4x4` | missing | No script-facing matrix type. |
+| `Ray` / `RaycastHit` | partial | `Physics.Raycast` returns the hit `GameObject`; no hit point/normal/distance. |
+| `Bounds` | missing | |
+| `Color` | missing | Sprite/material colour is set through component fields. |
+| `Random` | missing | |
+
+## Scenes and serialization
+
+| Area | Status | Notes |
+|---|---|---|
+| Scene document save/load | done | `.ember` RON text format. |
+| Compact binary scene format | missing | Scenes are RON text; cooked packages copy the text scene. |
+| `SceneManager` (`LoadScene`, additive, events) | missing | One scene per run. |
+| `DontDestroyOnLoad` | missing | |
+| `PlayerPrefs` | missing | |
+| Undo/redo in editor | done | Snapshot undo stack. |
+
+## Prefabs
+
+| Area | Status | Notes |
+|---|---|---|
+| Prefab asset (capture, `.prefab` save/load) | done | `fabr_scene::Prefab`, editor "Save as Prefab". |
+| `Object.Instantiate(prefab)` at runtime | partial | `Object.Instantiate` of an existing object exists; loading a `.prefab` file from script is missing. |
+| Prefab overrides and nested prefabs | partial | Instances are plain copies; no override tracking. |
+| Prefab variants | missing | |
+
+## Assets: mesh, texture, material, audio
+
+| Area | Status | Notes |
+|---|---|---|
+| glTF/GLB mesh import and built-in primitives | done | Cube, sphere, plane; `.glb`/`.gltf` imported at cook/load. |
+| PNG texture import | done | |
+| WAV audio import | done | PCM16. |
+| PBR and unlit materials | done | `Material`: base colour, metallic, roughness, texture, `ShaderKind::{Pbr, Unlit}`. |
+| Script access to renderer/material | missing | Renderer state is edited in the editor/scene document only. |
+| `Resources.Load` / runtime path loading of new files | partial | Assets referenced by the scene/prefab are cooked and loaded; `Resources.Load` for arbitrary unbundled paths is missing. |
+| `Mesh` / `Texture2D` / `Material` script classes | missing | Components are addressed through ops instead of asset objects. |
+| Shader authoring / custom shaders | missing | Fixed built-in shaders. |
+| Fonts | partial | Fonts are editor UI only; no `Text` component. |
+
+## Rendering
+
+| Area | Status | Notes |
+|---|---|---|
+| `Camera` (perspective, orthographic, FOV, clip planes) | done | Scene component; first active camera in the world is used. |
+| `MeshRenderer` / `MeshFilter` | done | `MeshRenderer.mesh` is a primitive or asset path. |
+| `SpriteRenderer` | done | Texture, colour, size; orthographic camera. |
+| `Light` (Directional, Point) | partial | Directional lights render with a 4096² shadow map; point lights are stored but not shaded. Shadows have a fixed 80×80 m footprint. |
+| Shadows | done | Directional shadow map, PCF, GPU culling of casters. |
+| Post-processing | partial | Built-in ACES tonemap + gamma HDR pipeline; no volume framework or user post effects. |
+| `Camera.main` / `Camera.current` | missing | Cameras are found by component query. |
+| `RenderSettings` (skybox, fog, ambient) | missing | Fixed clear colour and ambient. |
+| `LineRenderer` / `TrailRenderer` | missing | |
+| `SkinnedMeshRenderer` | missing | |
+| Backends | partial | Vulkan (primary) and OpenGL 3.3; DX12 and Metal not implemented. |
+
+## Physics
+
+| Area | Status | Notes |
+|---|---|---|
+| `Rigidbody` (velocity, kinematic, gravity, mass) | partial | Gravity integration and kinematic bodies; no `AddForce`/torque/inertia. |
+| `BoxCollider` / `SphereCollider` | done | Static push-out, triggers. |
+| `Physics.Raycast` | partial | Returns the hit object only; no `RaycastAll`, `SphereCast`, `OverlapSphere`, layers. |
+| `Physics.gravity` | partial | Fixed -9.81, not writable. |
+| `OnTriggerEnter` / `OnTriggerExit` | done | |
+| Collisions / `OnCollisionEnter` | missing | Push-out only, no collision callbacks. |
+| `CharacterController` | missing | |
+| Joints, `MeshCollider`, `CapsuleCollider` | missing | |
+| 2D physics | missing | |
+
+## Audio
+
+| Area | Status | Notes |
+|---|---|---|
+| `AudioSource` (clip, volume, loop, playOnAwake, Play, Stop) | done | |
+| `AudioSource` pause, pitch, time, isPlaying, spatial blend | missing | |
+| `AudioListener` | partial | Marker component; mixing is stereo, no spatialisation. |
+| `AudioClip` / `AudioMixer` | missing | WAV PCM16 clips only. |
+
+## Gameplay subsystems
+
+| Area | Status | Notes |
+|---|---|---|
+| Animation / `Animator` | missing | |
+| UI (`Canvas`, `RectTransform`, `Button`, `Text`, `Image`) | missing | Editor UI is egui; no in-game UI toolkit. |
+| IMGUI (`OnGUI`) | missing | |
+| Navigation / AI | missing | |
+| Particle systems | missing | |
+| Tilemap / 2D tooling | missing | |
+| Video | missing | |
+| Networking | missing | |
+| Events (`UnityEvent`) | missing | |
+
+## Editor
+
+| Area | Status | Notes |
+|---|---|---|
+| Hierarchy / Inspector / Project panel | done | egui editor. |
+| Play / Pause / Resume / Stop | done | Runs scripts on a runtime world copy. |
+| Scene editing with undo/redo | done | |
+| Prefab creation | done | "Save as Prefab". |
+| Gizmos / scene tools / terrain / animation/UI editors | missing | |
+| Build settings UI | partial | `fabr_build` CLI cooks and builds the player; no editor build window. |
+| Profiling tools | partial | `BENCH` / `BENCH_PASSES` player output and renderer skip switches. |
+
+## Build and platforms
+
+| Area | Status | Notes |
+|---|---|---|
+| Cook + export player | done | `fabr_build <scene> <out_dir>`; runtime-only player binary with only used script hosts. |
+| Linux player | done | Verified. |
+| Windows player | partial | Cross-build path exists; not verified on this machine. |
+| macOS player | missing | Not verified (no toolchain). |
+| Web / mobile / consoles | missing | |
+
+## Diagnostics
+
+| Area | Status | Notes |
+|---|---|---|
+| `Debug.Log` / `LogWarning` / `LogError` | done | All three record to the log list; no severity levels. |
+| `Debug.Assert` | missing | |
+| `Debug.DrawLine` / Gizmos | missing | |
+| Script error reporting | done | Errors are captured per script instance and surfaced in the editor/player. |
