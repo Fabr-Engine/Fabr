@@ -1590,4 +1590,146 @@ public class MaterialEdit : FabrBehaviour
         );
         assert!(engine.errors().is_empty(), "{:?}", engine.errors());
     }
+    #[test]
+    fn lua_on_enable_disable_and_late_update() {
+        let path = temp_script(
+            "enable_late.lua",
+            r#"
+function Awake() Debug.Log("awake") end
+function OnEnable() Debug.Log("enable") end
+function Start() Debug.Log("start") end
+function Update() Debug.Log("update") end
+function LateUpdate() Debug.Log("late") end
+function OnDisable() Debug.Log("disable") end
+function OnDestroy() Debug.Log("destroy") end
+"#,
+        );
+        let scene = scripted_scene(&path);
+        let mut engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert_eq!(
+            logs,
+            ["awake", "enable", "start"],
+            "Awake then OnEnable then Start: {logs:?}"
+        );
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert_eq!(
+            &logs[3..],
+            &["update".to_owned(), "late".to_owned()],
+            "{logs:?}"
+        );
+        let handle = engine
+            .world()
+            .objects()
+            .find(|(_, o)| o.name == "Cube")
+            .map(|(h, _)| h.bits())
+            .unwrap();
+        engine
+            .runtime()
+            .execute(Op::SetActive, &[Value::Handle(handle), Value::Bool(false)])
+            .unwrap();
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert_eq!(logs.last().map(String::as_str), Some("disable"), "{logs:?}");
+        let count = logs.len();
+        engine.update(0.05);
+        assert_eq!(
+            engine.logs().len(),
+            count,
+            "inactive: no update or late update"
+        );
+        engine
+            .runtime()
+            .execute(Op::SetActive, &[Value::Handle(handle), Value::Bool(true)])
+            .unwrap();
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert_eq!(
+            &logs[count..],
+            &["enable".to_owned(), "update".to_owned(), "late".to_owned()],
+            "re-enable runs OnEnable without Awake/Start again: {logs:?}"
+        );
+        engine
+            .runtime()
+            .execute(Op::Destroy, &[Value::Handle(handle)])
+            .unwrap();
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert_eq!(
+            &logs[logs.len() - 2..],
+            &["disable".to_owned(), "destroy".to_owned()],
+            "OnDisable before OnDestroy: {logs:?}"
+        );
+        assert_eq!(engine.script_count(), 0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn csharp_on_enable_disable_and_late_update() {
+        let path = temp_script(
+            "EnableLate.cs",
+            r#"
+using Fabr;
+
+public class EnableLate : FabrBehaviour
+{
+    public override void Awake() { Debug.Log("cs awake"); }
+    public override void OnEnable() { Debug.Log("cs enable"); }
+    public override void Start() { Debug.Log("cs start"); }
+    public override void Update() { Debug.Log("cs update"); }
+    public override void LateUpdate() { Debug.Log("cs late"); }
+    public override void OnDisable() { Debug.Log("cs disable"); }
+    public override void OnDestroy() { Debug.Log("cs destroy"); }
+}
+"#,
+        );
+        let scene = scripted_scene(&path);
+        let mut engine = ScriptEngine::new(&scene);
+        if engine.errors().iter().any(|e| e.contains("dotnet")) {
+            let _ = std::fs::remove_file(&path);
+            eprintln!("skipping C# test: dotnet unavailable");
+            return;
+        }
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert_eq!(logs, ["cs awake", "cs enable", "cs start"], "{logs:?}");
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert_eq!(
+            &logs[3..],
+            &["cs update".to_owned(), "cs late".to_owned()],
+            "{logs:?}"
+        );
+        let handle = engine
+            .world()
+            .objects()
+            .find(|(_, o)| o.name == "Cube")
+            .map(|(h, _)| h.bits())
+            .unwrap();
+        engine
+            .runtime()
+            .execute(Op::SetActive, &[Value::Handle(handle), Value::Bool(false)])
+            .unwrap();
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert_eq!(
+            logs.last().map(String::as_str),
+            Some("cs disable"),
+            "{logs:?}"
+        );
+        engine
+            .runtime()
+            .execute(Op::Destroy, &[Value::Handle(handle)])
+            .unwrap();
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert_eq!(
+            logs.last().map(String::as_str),
+            Some("cs destroy"),
+            "{logs:?}"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
 }

@@ -28,8 +28,8 @@ the Notes column.
 | `Update` | done | `Time.deltaTime` is clamped to 0.3333 s; skipped while the object is inactive. |
 | `FixedUpdate` | done | Fixed 0.02 s step, physics stepped before `FixedUpdate`; skipped while inactive. |
 | `OnDestroy` | done | Called for scripts on objects removed by `Object.Destroy` (including children) and on scene unload. Lua, C#, Rust. |
-| `OnEnable` / `OnDisable` | missing | |
-| `LateUpdate` | missing | |
+| `OnEnable` / `OnDisable` | done | Activation transitions: Awake → OnEnable → Start; OnDisable on deactivation and before OnDestroy. Docs: `docs/sdk/lifecycle.md`. |
+| `LateUpdate` | done | Runs after all `Update` hooks each frame. |
 | `OnTriggerEnter` / `OnTriggerExit` | done | Argument is the other `GameObject`. |
 | `OnTriggerStay` | missing | |
 | `OnCollisionEnter` / `Exit` / `Stay` | missing | |

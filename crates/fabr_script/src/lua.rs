@@ -55,6 +55,21 @@ impl LuaBehaviour {
         call_hook(&self.lua, "Start", ()).map_err(|e| format!("{}: {e}", self.path.display()))
     }
 
+    /// Unity: `OnEnable`.
+    pub fn on_enable(&self) -> Result<(), String> {
+        call_hook(&self.lua, "OnEnable", ()).map_err(|e| format!("{}: {e}", self.path.display()))
+    }
+
+    /// Unity: `OnDisable`.
+    pub fn on_disable(&self) -> Result<(), String> {
+        call_hook(&self.lua, "OnDisable", ()).map_err(|e| format!("{}: {e}", self.path.display()))
+    }
+
+    /// Unity: `LateUpdate`.
+    pub fn late_update(&self) -> Result<(), String> {
+        call_hook(&self.lua, "LateUpdate", ()).map_err(|e| format!("{}: {e}", self.path.display()))
+    }
+
     /// Unity: `OnDestroy`.
     pub fn on_destroy(&self) -> Result<(), String> {
         call_hook(&self.lua, "OnDestroy", ()).map_err(|e| format!("{}: {e}", self.path.display()))

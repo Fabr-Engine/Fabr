@@ -32,10 +32,13 @@ pub struct RustPlugin {
     _lib: Library,
     create: CreateFn,
     awake: StartFn,
+    on_enable: StartFn,
+    on_disable: StartFn,
     on_destroy: StartFn,
     start: StartFn,
     fixed_update: UpdateFn,
     update: UpdateFn,
+    late_update: UpdateFn,
     trigger: TriggerFn,
     destroy: DestroyFn,
 }
@@ -69,6 +72,12 @@ impl RustPlugin {
             let awake = *lib
                 .get::<StartFn>(b"fabr_plugin_awake\0")
                 .map_err(|e| format!("{}: missing fabr_plugin_awake: {e}", path.display()))?;
+            let on_enable = *lib
+                .get::<StartFn>(b"fabr_plugin_on_enable\0")
+                .map_err(|e| format!("{}: missing fabr_plugin_on_enable: {e}", path.display()))?;
+            let on_disable = *lib
+                .get::<StartFn>(b"fabr_plugin_on_disable\0")
+                .map_err(|e| format!("{}: missing fabr_plugin_on_disable: {e}", path.display()))?;
             let on_destroy = *lib
                 .get::<StartFn>(b"fabr_plugin_on_destroy\0")
                 .map_err(|e| format!("{}: missing fabr_plugin_on_destroy: {e}", path.display()))?;
@@ -78,6 +87,9 @@ impl RustPlugin {
             let update = *lib
                 .get::<UpdateFn>(b"fabr_plugin_update\0")
                 .map_err(|e| format!("{}: missing fabr_plugin_update: {e}", path.display()))?;
+            let late_update = *lib
+                .get::<UpdateFn>(b"fabr_plugin_late_update\0")
+                .map_err(|e| format!("{}: missing fabr_plugin_late_update: {e}", path.display()))?;
             let fixed_update =
                 *lib.get::<UpdateFn>(b"fabr_plugin_fixed_update\0")
                     .map_err(|e| {
@@ -96,10 +108,13 @@ impl RustPlugin {
                 _lib: lib,
                 create,
                 awake,
+                on_enable,
+                on_disable,
                 on_destroy,
                 start,
                 fixed_update,
                 update,
+                late_update,
                 trigger,
                 destroy,
             })
@@ -122,6 +137,33 @@ impl RustPlugin {
         };
         let host = make_host(&data);
         unsafe { (self.awake)(id, &host, object) };
+    }
+
+    pub fn on_enable(&self, runtime: &Runtime, id: u64, object: u64) {
+        let data = HostData {
+            runtime: runtime.clone(),
+            out_str: RefCell::new(Vec::new()),
+        };
+        let host = make_host(&data);
+        unsafe { (self.on_enable)(id, &host, object) };
+    }
+
+    pub fn on_disable(&self, runtime: &Runtime, id: u64, object: u64) {
+        let data = HostData {
+            runtime: runtime.clone(),
+            out_str: RefCell::new(Vec::new()),
+        };
+        let host = make_host(&data);
+        unsafe { (self.on_disable)(id, &host, object) };
+    }
+
+    pub fn late_update(&self, runtime: &Runtime, id: u64, object: u64, dt: f32) {
+        let data = HostData {
+            runtime: runtime.clone(),
+            out_str: RefCell::new(Vec::new()),
+        };
+        let host = make_host(&data);
+        unsafe { (self.late_update)(id, &host, object, dt) };
     }
 
     pub fn on_destroy(&self, runtime: &Runtime, id: u64, object: u64) {

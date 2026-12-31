@@ -242,10 +242,13 @@ pub struct CsPlugin {
     out_dir: PathBuf,
     create: CsCreateFn,
     awake: CsHookFn,
+    on_enable: CsHookFn,
+    on_disable: CsHookFn,
     on_destroy: CsHookFn,
     start: CsStartFn,
     fixed_update: CsUpdateFn,
     update: CsUpdateFn,
+    late_update: CsUpdateFn,
     trigger: CsTriggerFn,
     destroy: CsDestroyFn,
 }
@@ -267,7 +270,19 @@ impl CsPlugin {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let runtime = host_runtime(&config)?;
-        let (create, awake, on_destroy, start, fixed_update, update, trigger, destroy) = unsafe {
+        let (
+            create,
+            awake,
+            on_enable,
+            on_disable,
+            on_destroy,
+            start,
+            fixed_update,
+            update,
+            late_update,
+            trigger,
+            destroy,
+        ) = unsafe {
             let load_fn = runtime.load_fn;
             let dll_c = CString::new(dll.to_string_lossy().as_ref())
                 .map_err(|_| "assembly path contains NUL".to_owned())?;
@@ -291,19 +306,25 @@ impl CsPlugin {
             };
             let create: CsCreateFn = std::mem::transmute(resolve("Create")?);
             let awake: CsHookFn = std::mem::transmute(resolve("Awake")?);
+            let on_enable: CsHookFn = std::mem::transmute(resolve("OnEnable")?);
+            let on_disable: CsHookFn = std::mem::transmute(resolve("OnDisable")?);
             let on_destroy: CsHookFn = std::mem::transmute(resolve("OnDestroy")?);
             let start: CsStartFn = std::mem::transmute(resolve("Start")?);
             let fixed_update: CsUpdateFn = std::mem::transmute(resolve("FixedUpdate")?);
             let update: CsUpdateFn = std::mem::transmute(resolve("Update")?);
+            let late_update: CsUpdateFn = std::mem::transmute(resolve("LateUpdate")?);
             let trigger: CsTriggerFn = std::mem::transmute(resolve("Trigger")?);
             let destroy: CsDestroyFn = std::mem::transmute(resolve("Destroy")?);
             (
                 create,
                 awake,
+                on_enable,
+                on_disable,
                 on_destroy,
                 start,
                 fixed_update,
                 update,
+                late_update,
                 trigger,
                 destroy,
             )
@@ -314,10 +335,13 @@ impl CsPlugin {
             out_dir,
             create,
             awake,
+            on_enable,
+            on_disable,
             on_destroy,
             start,
             fixed_update,
             update,
+            late_update,
             trigger,
             destroy,
         })
@@ -345,6 +369,42 @@ impl CsPlugin {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         unsafe { (self.awake)(id, &host, object) };
+    }
+
+    pub fn on_enable(&self, runtime: &Runtime, id: i64, object: u64) {
+        let data = HostData {
+            runtime: runtime.clone(),
+            out_str: RefCell::new(Vec::new()),
+        };
+        let host = make_host(&data);
+        let _guard = call_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        unsafe { (self.on_enable)(id, &host, object) };
+    }
+
+    pub fn on_disable(&self, runtime: &Runtime, id: i64, object: u64) {
+        let data = HostData {
+            runtime: runtime.clone(),
+            out_str: RefCell::new(Vec::new()),
+        };
+        let host = make_host(&data);
+        let _guard = call_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        unsafe { (self.on_disable)(id, &host, object) };
+    }
+
+    pub fn late_update(&self, runtime: &Runtime, id: i64, object: u64, dt: f32) {
+        let data = HostData {
+            runtime: runtime.clone(),
+            out_str: RefCell::new(Vec::new()),
+        };
+        let host = make_host(&data);
+        let _guard = call_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        unsafe { (self.late_update)(id, &host, object, dt) };
     }
 
     pub fn on_destroy(&self, runtime: &Runtime, id: i64, object: u64) {

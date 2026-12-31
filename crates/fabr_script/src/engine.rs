@@ -36,6 +36,7 @@ struct Instance {
     host: Host,
     error: Option<String>,
     awake: bool,
+    enabled_active: bool,
     started: bool,
 }
 
@@ -141,6 +142,7 @@ impl ScriptEngine {
                     host,
                     error: None,
                     awake: false,
+                    enabled_active: false,
                     started: false,
                 }),
                 Err(err) => {
@@ -198,21 +200,30 @@ impl ScriptEngine {
         })
     }
 
-    /// Calls `Awake` and then `Start` for instances whose object is active and has not run
-    /// them yet. Objects that start inactive wake up the first frame they become active.
+    /// Drives activation transitions: inactive → active runs `Awake` (first time) then
+    /// `OnEnable`; active → inactive runs `OnDisable`. Newly active instances then run
+    /// `Start`. All `Awake` hooks run before any `Start`.
     fn refresh_lifecycle(&mut self) {
         let active: Vec<bool> = (0..self.instances.len())
             .map(|i| self.is_active_in_hierarchy(self.instances[i].object))
             .collect();
-        let to_awake: Vec<usize> = active
+        let transitions: Vec<(usize, bool)> = active
             .iter()
             .enumerate()
-            .filter(|&(i, &is_active)| is_active && !self.instances[i].awake)
-            .map(|(i, _)| i)
+            .filter(|&(i, &is_active)| is_active != self.instances[i].enabled_active)
+            .map(|(i, &is_active)| (i, is_active))
             .collect();
-        for index in to_awake {
-            self.instances[index].awake = true;
-            self.call_awake(index);
+        for (index, now_active) in transitions {
+            self.instances[index].enabled_active = now_active;
+            if now_active {
+                if !self.instances[index].awake {
+                    self.instances[index].awake = true;
+                    self.call_awake(index);
+                }
+                self.call_on_enable(index);
+            } else {
+                self.call_on_disable(index);
+            }
         }
         let to_start: Vec<usize> = active
             .iter()
@@ -276,6 +287,86 @@ impl ScriptEngine {
         }
     }
 
+    fn call_on_enable(&mut self, index: usize) {
+        let runtime = self.runtime.clone();
+        let object = self.instances[index].object;
+        let result: Result<(), String> = match &self.instances[index].host {
+            #[cfg(feature = "lua")]
+            Host::Lua(lua) => lua.on_enable(),
+            #[cfg(feature = "rust")]
+            Host::Rust { id } => {
+                if let Some(plugin) = self.plugins.get(&self.instances[index].path) {
+                    plugin.on_enable(&runtime, *id, object);
+                }
+                Ok(())
+            }
+            Host::Cs { id } => {
+                if let Some(plugin) = self.cs_plugins.get(&self.instances[index].path) {
+                    plugin.on_enable(&runtime, *id, object);
+                }
+                Ok(())
+            }
+        };
+        if let Err(err) = result {
+            self.record_error(index, err);
+        }
+    }
+
+    fn call_on_disable(&mut self, index: usize) {
+        let runtime = self.runtime.clone();
+        let object = self.instances[index].object;
+        let result: Result<(), String> = match &self.instances[index].host {
+            #[cfg(feature = "lua")]
+            Host::Lua(lua) => lua.on_disable(),
+            #[cfg(feature = "rust")]
+            Host::Rust { id } => {
+                if let Some(plugin) = self.plugins.get(&self.instances[index].path) {
+                    plugin.on_disable(&runtime, *id, object);
+                }
+                Ok(())
+            }
+            Host::Cs { id } => {
+                if let Some(plugin) = self.cs_plugins.get(&self.instances[index].path) {
+                    plugin.on_disable(&runtime, *id, object);
+                }
+                Ok(())
+            }
+        };
+        if let Err(err) = result {
+            self.record_error(index, err);
+        }
+    }
+
+    fn run_late_update_hooks(&mut self, dt: f32) {
+        let runtime = self.runtime.clone();
+        for index in 0..self.instances.len() {
+            let object = self.instances[index].object;
+            if !self.is_alive(object) || !self.is_active_in_hierarchy(object) {
+                continue;
+            }
+            let result: Result<(), String> = match &self.instances[index].host {
+                #[cfg(feature = "lua")]
+                Host::Lua(lua) => lua.late_update(),
+                #[cfg(feature = "rust")]
+                Host::Rust { id } => {
+                    if let Some(plugin) = self.plugins.get(&self.instances[index].path) {
+                        plugin.late_update(&runtime, *id, object, dt);
+                    }
+                    Ok(())
+                }
+                Host::Cs { id } => {
+                    if let Some(plugin) = self.cs_plugins.get(&self.instances[index].path) {
+                        plugin.late_update(&runtime, *id, object, dt);
+                    }
+                    Ok(())
+                }
+            };
+            if let Err(err) = result {
+                self.record_error(index, err);
+            }
+        }
+    }
+
     /// Runs `OnDestroy` for instances whose objects were destroyed since the last call and
     /// drops them from the engine.
     fn flush_destroyed(&mut self) {
@@ -288,6 +379,10 @@ impl ScriptEngine {
             if !destroyed.contains(&self.instances[index].object) {
                 index += 1;
                 continue;
+            }
+            if self.instances[index].enabled_active {
+                self.instances[index].enabled_active = false;
+                self.call_on_disable(index);
             }
             let runtime = self.runtime.clone();
             let object = self.instances[index].object;
@@ -321,6 +416,10 @@ impl ScriptEngine {
     pub fn shutdown(&mut self) {
         let runtime = self.runtime.clone();
         for index in (0..self.instances.len()).rev() {
+            if self.instances[index].enabled_active {
+                self.instances[index].enabled_active = false;
+                self.call_on_disable(index);
+            }
             let object = self.instances[index].object;
             let result: Result<(), String> = match &self.instances[index].host {
                 #[cfg(feature = "lua")]
@@ -596,6 +695,7 @@ impl ScriptEngine {
         }
         runtime.with_state(|s| s.delta_time = frame_dt);
         self.run_update_hooks(frame_dt);
+        self.run_late_update_hooks(frame_dt);
         self.flush_destroyed();
         runtime.input_end_frame();
     }

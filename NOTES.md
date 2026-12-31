@@ -161,3 +161,17 @@ Real Wayland display, vsync off, MAILBOX, 200 frames (1M) / 300 frames (10k), in
   arrows`; screenshot `/tmp/opencode/collect.png` (47612 bytes).
 - Workspace 92 tests pass, clippy/fmt clean.
 - Benchmarks: **10k 0.780 ms**, **1M 14.59 ms** — no regression.
+
+## Coverage follow-up 1 — OnEnable, OnDisable, LateUpdate
+
+- `ScriptEngine`: per-instance `enabled_active`; activation transitions run Awake → OnEnable →
+  Start, deactivation runs OnDisable, destruction runs OnDisable → OnDestroy; `LateUpdate` pass
+  after `Update`. Lua (`OnEnable`/`OnDisable`/`LateUpdate` globals), C# (`FabrBehaviour`
+  virtuals + `ScriptHost` entry points), Rust plugin ABI v4 (`fabr_plugin_on_enable`,
+  `fabr_plugin_on_disable`, `fabr_plugin_late_update`, `Behaviour::{on_enable,on_disable,late_update}`).
+- Tests: `lua_on_enable_disable_and_late_update`, `csharp_on_enable_disable_and_late_update`.
+  94 tests pass, clippy/fmt clean.
+- Docs: lifecycle page updated (hooks table, activation rules, ABI v4); API coverage rows marked done.
+- Benchmarks: 10k / 1M re-run (see above) — no regressions.
+- Observer check of `collect.png`: 8 orbs + cube + ground all present, 8 shadows, no holes
+  (frame is 958x1038 because the standalone player opens a portrait default window).

@@ -7,7 +7,7 @@ use fabr_math::{Quat, Vec3};
 use crate::runtime::Op;
 use crate::value::Value;
 
-pub const ABI_VERSION: u32 = 3;
+pub const ABI_VERSION: u32 = 4;
 
 pub const KIND_NIL: u32 = 0;
 pub const KIND_BOOL: u32 = 1;
@@ -64,7 +64,13 @@ pub trait Behaviour: Send + 'static {
         Self: Sized;
     /// Unity: `Awake`, called once before `Start` while the object is active.
     fn awake(&mut self, _ctx: &Context<'_>) {}
+    /// Unity: `OnEnable`, after `Awake` and each time the object becomes active.
+    fn on_enable(&mut self, _ctx: &Context<'_>) {}
     fn start(&mut self, _ctx: &Context<'_>) {}
+    /// Unity: `LateUpdate`, after every `Update` in the frame.
+    fn late_update(&mut self, _ctx: &Context<'_>, _dt: f32) {}
+    /// Unity: `OnDisable`, when the object becomes inactive or is destroyed.
+    fn on_disable(&mut self, _ctx: &Context<'_>) {}
     /// Unity: `OnDestroy`, called when the object is destroyed.
     fn on_destroy(&mut self, _ctx: &Context<'_>) {}
     /// Unity: `FixedUpdate`, called on the physics fixed timestep.
@@ -799,6 +805,46 @@ macro_rules! export_behaviour {
             let mut list = __FABR_INSTANCES.lock().unwrap();
             if let Some(Some(behaviour)) = list.get_mut(id as usize) {
                 behaviour.awake(&ctx);
+            }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn fabr_plugin_on_enable(
+            id: u64,
+            host: *const $crate::plugin::FabrHost,
+            object: u64,
+        ) {
+            let ctx = unsafe { $crate::plugin::Context::from_raw(host, object) };
+            let mut list = __FABR_INSTANCES.lock().unwrap();
+            if let Some(Some(behaviour)) = list.get_mut(id as usize) {
+                behaviour.on_enable(&ctx);
+            }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn fabr_plugin_on_disable(
+            id: u64,
+            host: *const $crate::plugin::FabrHost,
+            object: u64,
+        ) {
+            let ctx = unsafe { $crate::plugin::Context::from_raw(host, object) };
+            let mut list = __FABR_INSTANCES.lock().unwrap();
+            if let Some(Some(behaviour)) = list.get_mut(id as usize) {
+                behaviour.on_disable(&ctx);
+            }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn fabr_plugin_late_update(
+            id: u64,
+            host: *const $crate::plugin::FabrHost,
+            object: u64,
+            dt: f32,
+        ) {
+            let ctx = unsafe { $crate::plugin::Context::from_raw(host, object) };
+            let mut list = __FABR_INSTANCES.lock().unwrap();
+            if let Some(Some(behaviour)) = list.get_mut(id as usize) {
+                behaviour.late_update(&ctx, dt);
             }
         }
 

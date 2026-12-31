@@ -837,7 +837,13 @@ namespace Fabr
 
         public virtual void Awake() { }
 
+        public virtual void OnEnable() { }
+
         public virtual void Start() { }
+
+        public virtual void LateUpdate() { }
+
+        public virtual void OnDisable() { }
 
         public virtual void FixedUpdate() { }
 
@@ -1376,6 +1382,28 @@ namespace Fabr
         }
 
         [UnmanagedCallersOnly]
+        public static void OnEnable(long id, IntPtr host, ulong objectHandle)
+        {
+            if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+            {
+                return;
+            }
+            Bind(host);
+            Safe(() => behaviour.OnEnable());
+        }
+
+        [UnmanagedCallersOnly]
+        public static void OnDisable(long id, IntPtr host, ulong objectHandle)
+        {
+            if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+            {
+                return;
+            }
+            Bind(host);
+            Safe(() => behaviour.OnDisable());
+        }
+
+        [UnmanagedCallersOnly]
         public static void OnDestroy(long id, IntPtr host, ulong objectHandle)
         {
             if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
@@ -1408,6 +1436,18 @@ namespace Fabr
             Bind(host);
             Time.Refresh();
             Safe(() => behaviour.FixedUpdate());
+        }
+
+        [UnmanagedCallersOnly]
+        public static void LateUpdate(long id, IntPtr host, ulong objectHandle, float dt)
+        {
+            if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+            {
+                return;
+            }
+            Bind(host);
+            Time.Refresh();
+            Safe(() => behaviour.LateUpdate());
         }
 
         [UnmanagedCallersOnly]
