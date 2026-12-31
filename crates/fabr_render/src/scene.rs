@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use ash::vk;
 use fabr_asset::{Material, MeshData, ShaderKind};
 use fabr_math::camera::rh::{proj::vulkan, view::look_at_mat4};
-use fabr_math::{Mat4, Vec3};
+use fabr_math::{Mat4, Vec3, Vec4};
 
 use crate::gpu::{GpuBuffer, VkCore, cmd_image_barrier};
 
@@ -49,8 +49,7 @@ impl CameraView {
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct ScenePush {
-    mvp: [[f32; 4]; 4],
-    model: [[f32; 4]; 4],
+    view_proj: [[f32; 4]; 4],
 }
 
 #[repr(C)]
@@ -80,6 +79,8 @@ struct GpuMesh {
     vertex_buffer: GpuBuffer,
     index_buffer: GpuBuffer,
     index_count: u32,
+    center: Vec3,
+    radius: f32,
 }
 
 struct GpuTexture {
@@ -122,6 +123,8 @@ pub struct ScenePass {
     meshes: HashMap<u64, GpuMesh>,
     textures: HashMap<u64, GpuTexture>,
     materials: HashMap<u64, MaterialEntry>,
+    instance_buffer: Option<GpuBuffer>,
+    instance_cap: u64,
     pub target: Option<ViewportTarget>,
 }
 
@@ -220,6 +223,8 @@ impl ScenePass {
             meshes: HashMap::new(),
             textures: HashMap::new(),
             materials: HashMap::new(),
+            instance_buffer: None,
+            instance_cap: 0,
             target: None,
         };
 
@@ -323,12 +328,18 @@ impl ScenePass {
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
             bytemuck::cast_slice(&mesh.indices),
         )?;
+        let (center, radius) = match mesh.bounds() {
+            Some((min, max)) => ((min + max) * 0.5, (max - min).length() * 0.5),
+            None => (Vec3::ZERO, 0.5),
+        };
         self.meshes.insert(
             key,
             GpuMesh {
                 vertex_buffer,
                 index_buffer,
                 index_count: mesh.indices.len() as u32,
+                center,
+                radius: radius.max(0.01),
             },
         );
         Ok(())
@@ -585,9 +596,9 @@ impl ScenePass {
         light_color: [f32; 3],
         ambient: [f32; 3],
         camera: Option<CameraView>,
-    ) {
+    ) -> usize {
         let Some(target) = self.target.as_mut() else {
-            return;
+            return 0;
         };
         let extent = target.extent;
         let eye = camera.map(|c| c.eye).unwrap_or(CAMERA_EYE);
@@ -660,7 +671,60 @@ impl ScenePass {
             ),
         };
         let view_proj = proj * view;
-        let _ = aspect;
+        let planes = frustum_planes(&view_proj);
+
+        struct Batch {
+            mesh: u64,
+            shader: ShaderKind,
+            descriptor: vk::DescriptorSet,
+            index_count: u32,
+            start: usize,
+            count: u32,
+        }
+        let mut batches: Vec<Batch> = Vec::new();
+        let mut batch_index: HashMap<(u64, u64), usize> = HashMap::new();
+        let mut instances: Vec<Mat4> = Vec::with_capacity(draws.len());
+        for draw in draws {
+            let Some(mesh) = self.meshes.get(&draw.mesh) else {
+                continue;
+            };
+            let Some(material) = self
+                .materials
+                .get(&draw.material)
+                .or_else(|| self.materials.get(&MATERIAL_DEFAULT))
+            else {
+                continue;
+            };
+            let world_center = draw.model.transform_point3(mesh.center);
+            let scale = draw
+                .model
+                .x_axis
+                .truncate()
+                .length()
+                .max(draw.model.y_axis.truncate().length())
+                .max(draw.model.z_axis.truncate().length());
+            if !sphere_in_frustum(&planes, world_center, mesh.radius * scale) {
+                continue;
+            }
+            let key = (draw.mesh, draw.material);
+            let slot = match batch_index.get(&key) {
+                Some(&slot) => slot,
+                None => {
+                    batches.push(Batch {
+                        mesh: draw.mesh,
+                        shader: material.shader,
+                        descriptor: material.descriptor,
+                        index_count: mesh.index_count,
+                        start: instances.len(),
+                        count: 0,
+                    });
+                    batch_index.insert(key, batches.len() - 1);
+                    batches.len() - 1
+                }
+            };
+            instances.push(draw.model);
+            batches[slot].count += 1;
+        }
 
         let viewport = vk::Viewport {
             x: 0.0,
@@ -682,69 +746,123 @@ impl ScenePass {
             vk.device.cmd_set_scissor(cmd, 0, &[scissor]);
         }
 
-        let mut bound_shader: Option<ShaderKind> = None;
-        for draw in draws {
-            let material = self
-                .materials
-                .get(&draw.material)
-                .or_else(|| self.materials.get(&MATERIAL_DEFAULT));
-            let Some(material) = material else {
-                continue;
-            };
-            let Some(mesh) = self.meshes.get(&draw.mesh) else {
-                continue;
-            };
-            if bound_shader != Some(material.shader) {
-                let pipeline = match material.shader {
-                    ShaderKind::Pbr => self.pbr_pipeline,
-                    ShaderKind::Unlit => self.unlit_pipeline,
-                };
-                unsafe {
-                    vk.device
-                        .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
+        if !batches.is_empty() {
+            let needed = (instances.len() * std::mem::size_of::<Mat4>()) as u64;
+            if self.instance_cap < needed || self.instance_buffer.is_none() {
+                if let Some(old) = self.instance_buffer.take() {
+                    old.destroy(&vk.device);
                 }
-                bound_shader = Some(material.shader);
+                let cap = (needed.max(4096)).next_power_of_two();
+                match vk.create_buffer(
+                    vk::BufferUsageFlags::VERTEX_BUFFER,
+                    vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+                    &vec![0u8; cap as usize],
+                ) {
+                    Ok(buffer) => {
+                        self.instance_buffer = Some(buffer);
+                        self.instance_cap = cap;
+                    }
+                    Err(_) => return 0,
+                }
             }
-            let mvp = view_proj * draw.model;
+            if let Some(buffer) = &self.instance_buffer {
+                buffer.write(&vk.device, bytemuck::cast_slice(&instances));
+            }
             let push = ScenePush {
-                mvp: mvp.to_cols_array_2d(),
-                model: draw.model.to_cols_array_2d(),
+                view_proj: view_proj.to_cols_array_2d(),
             };
-            let sets = [material.descriptor, self.frame_set];
             unsafe {
-                vk.device
-                    .cmd_bind_vertex_buffers(cmd, 0, &[mesh.vertex_buffer.buffer], &[0]);
-                vk.device.cmd_bind_index_buffer(
-                    cmd,
-                    mesh.index_buffer.buffer,
-                    0,
-                    vk::IndexType::UINT32,
-                );
-                vk.device.cmd_bind_descriptor_sets(
-                    cmd,
-                    vk::PipelineBindPoint::GRAPHICS,
-                    self.pipeline_layout,
-                    0,
-                    &sets,
-                    &[],
-                );
                 vk.device.cmd_push_constants(
                     cmd,
                     self.pipeline_layout,
-                    vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                    vk::ShaderStageFlags::VERTEX,
                     0,
                     bytemuck::bytes_of(&push),
                 );
-                vk.device
-                    .cmd_draw_indexed(cmd, mesh.index_count, 1, 0, 0, 0);
             }
+            let instance_buffer = self.instance_buffer.as_ref().expect("instance buffer");
+            let mut bound_shader: Option<ShaderKind> = None;
+            for batch in &batches {
+                let Some(mesh) = self.meshes.get(&batch.mesh) else {
+                    continue;
+                };
+                if bound_shader != Some(batch.shader) {
+                    let pipeline = match batch.shader {
+                        ShaderKind::Pbr => self.pbr_pipeline,
+                        ShaderKind::Unlit => self.unlit_pipeline,
+                    };
+                    unsafe {
+                        vk.device
+                            .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                    }
+                    bound_shader = Some(batch.shader);
+                }
+                let sets = [batch.descriptor, self.frame_set];
+                let offset = (batch.start * std::mem::size_of::<Mat4>()) as u64;
+                unsafe {
+                    vk.device
+                        .cmd_bind_vertex_buffers(cmd, 0, &[mesh.vertex_buffer.buffer], &[0]);
+                    vk.device
+                        .cmd_bind_vertex_buffers(cmd, 1, &[instance_buffer.buffer], &[offset]);
+                    vk.device.cmd_bind_index_buffer(
+                        cmd,
+                        mesh.index_buffer.buffer,
+                        0,
+                        vk::IndexType::UINT32,
+                    );
+                    vk.device.cmd_bind_descriptor_sets(
+                        cmd,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        self.pipeline_layout,
+                        0,
+                        &sets,
+                        &[],
+                    );
+                    vk.device
+                        .cmd_draw_indexed(cmd, batch.index_count, batch.count, 0, 0, 0);
+                }
+            }
+            unsafe { vk.device.cmd_end_render_pass(cmd) };
+            target.color_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+            return batches.len();
         }
 
         unsafe { vk.device.cmd_end_render_pass(cmd) };
-
-        // The render pass leaves the colour image in SHADER_READ_ONLY_OPTIMAL.
         target.color_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        0
     }
+}
+
+fn normalize_plane(p: Vec4) -> Vec4 {
+    let len = Vec3::new(p.x, p.y, p.z).length();
+    if len > 0.0 { p / len } else { p }
+}
+
+/// Six inward-pointing frustum planes from a Vulkan clip matrix (NDC z 0..1).
+fn frustum_planes(view_proj: &Mat4) -> [Vec4; 6] {
+    let row = |i: usize| {
+        Vec4::new(
+            view_proj.x_axis[i],
+            view_proj.y_axis[i],
+            view_proj.z_axis[i],
+            view_proj.w_axis[i],
+        )
+    };
+    let (r0, r1, r2, r3) = (row(0), row(1), row(2), row(3));
+    [
+        normalize_plane(r3 + r0),
+        normalize_plane(r3 - r0),
+        normalize_plane(r3 + r1),
+        normalize_plane(r3 - r1),
+        normalize_plane(r2),
+        normalize_plane(r3 - r2),
+    ]
+}
+
+fn sphere_in_frustum(planes: &[Vec4; 6], center: Vec3, radius: f32) -> bool {
+    planes
+        .iter()
+        .all(|p| p.x * center.x + p.y * center.y + p.z * center.z + p.w >= -radius)
 }
 
 fn descriptor_layout(
@@ -943,7 +1061,36 @@ fn create_pipeline(
             .format(vk::Format::R32G32_SFLOAT)
             .offset(24),
     ];
-    let bindings = [binding];
+    let instance_binding = vk::VertexInputBindingDescription::default()
+        .binding(1)
+        .stride(std::mem::size_of::<Mat4>() as u32)
+        .input_rate(vk::VertexInputRate::INSTANCE);
+    let attrs = [
+        attrs[0],
+        attrs[1],
+        attrs[2],
+        vk::VertexInputAttributeDescription::default()
+            .location(3)
+            .binding(1)
+            .format(vk::Format::R32G32B32A32_SFLOAT)
+            .offset(0),
+        vk::VertexInputAttributeDescription::default()
+            .location(4)
+            .binding(1)
+            .format(vk::Format::R32G32B32A32_SFLOAT)
+            .offset(16),
+        vk::VertexInputAttributeDescription::default()
+            .location(5)
+            .binding(1)
+            .format(vk::Format::R32G32B32A32_SFLOAT)
+            .offset(32),
+        vk::VertexInputAttributeDescription::default()
+            .location(6)
+            .binding(1)
+            .format(vk::Format::R32G32B32A32_SFLOAT)
+            .offset(48),
+    ];
+    let bindings = [binding, instance_binding];
     let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
         .vertex_binding_descriptions(&bindings)
         .vertex_attribute_descriptions(&attrs);
@@ -1008,4 +1155,33 @@ fn shader_module(device: &ash::Device, words: &[u8]) -> Result<vk::ShaderModule,
         .collect();
     let info = vk::ShaderModuleCreateInfo::default().code(&code);
     unsafe { device.create_shader_module(&info, None) }.map_err(|e| format!("shader module: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fabr_math::camera::rh::proj::vulkan;
+
+    #[test]
+    fn frustum_culls_behind_and_keeps_visible_spheres() {
+        let view = look_at_mat4(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y);
+        let proj = vulkan::perspective(60f32.to_radians(), 16.0 / 9.0, 0.1, 100.0);
+        let planes = frustum_planes(&(proj * view));
+        assert!(sphere_in_frustum(&planes, Vec3::ZERO, 0.5));
+        assert!(sphere_in_frustum(&planes, Vec3::new(0.0, 0.0, 4.0), 0.5));
+        assert!(
+            !sphere_in_frustum(&planes, Vec3::new(0.0, 0.0, 6.0), 0.5),
+            "behind camera"
+        );
+        assert!(
+            !sphere_in_frustum(&planes, Vec3::new(50.0, 0.0, 0.0), 0.5),
+            "far right"
+        );
+        let far_planes =
+            frustum_planes(&(vulkan::perspective(60f32.to_radians(), 1.0, 0.1, 10.0) * view));
+        assert!(
+            !sphere_in_frustum(&far_planes, Vec3::new(0.0, 0.0, -20.0), 0.5),
+            "beyond far plane"
+        );
+    }
 }

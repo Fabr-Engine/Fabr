@@ -56,6 +56,7 @@ pub struct Renderer {
     width: u32,
     height: u32,
     last_pre_present_ms: f64,
+    last_draw_calls: usize,
     pub device_name: String,
 }
 
@@ -101,6 +102,7 @@ impl Renderer {
             width,
             height,
             last_pre_present_ms: 0.0,
+            last_draw_calls: 0,
             device_name,
         })
     }
@@ -117,6 +119,11 @@ impl Renderer {
     /// fence wait, asset sync, acquire, command recording and submit.
     pub fn last_pre_present_ms(&self) -> f64 {
         self.last_pre_present_ms
+    }
+
+    /// Draw calls issued by the last frame's scene pass (instanced batches after culling).
+    pub fn last_draw_calls(&self) -> usize {
+        self.last_draw_calls
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -284,8 +291,9 @@ impl Renderer {
                 .map_err(|e| format!("begin_command_buffer: {e}"))?;
         }
 
+        self.last_draw_calls = 0;
         if req.viewport_pixels.is_some() {
-            self.scene.record(
+            self.last_draw_calls = self.scene.record(
                 &self.vk,
                 self.cmd,
                 req.draws,

@@ -146,6 +146,11 @@ impl World {
         self.objects.len()
     }
 
+    /// True when any object carries a component of type `T`.
+    pub fn has_column<T: Component>(&self) -> bool {
+        self.columns.contains_key(&TypeId::of::<T>())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.objects.is_empty()
     }

@@ -278,6 +278,13 @@ impl PhysicsWorld {
 
     /// Advances the simulation by one fixed step. Returns trigger enter/exit events.
     pub fn step(&mut self, world: &mut World, dt: f32) -> Vec<TriggerEvent> {
+        if self.trigger_pairs.is_empty()
+            && !world.has_column::<Rigidbody>()
+            && !world.has_column::<BoxCollider>()
+            && !world.has_column::<SphereCollider>()
+        {
+            return Vec::new();
+        }
         let bodies: Vec<Handle<WorldObject>> = world
             .objects()
             .filter(|(h, _)| {

@@ -18,6 +18,7 @@ fabr_audio = { path = "../fabr_audio" }
 fabr_core = { path = "../fabr_core" }
 fabr_math = { path = "../fabr_math" }
 fabr_render = { path = "../fabr_render" }
+fabr_render_gl = { path = "../fabr_render_gl" }
 fabr_scene = { path = "../fabr_scene" }
 fabr_script = { path = "../fabr_script", default-features = false }
 fabr_world = { path = "../fabr_world" }

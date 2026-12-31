@@ -17,6 +17,16 @@ Requires Rust 1.96 or newer and a Vulkan or DX12 capable GPU.
 
 ## Status
 
+Milestone 7 (in progress): second backend — OpenGL 3.3 core — plus renderer instancing/culling.
+
+- `fabr_render_gl`: own OpenGL 3.3 core backend (glutin + glow, GLX/EGL context), instanced
+  PBR + unlit shaders, `GlRenderer` API, demo binary `gl_demo`; player selects it with
+  `FABR_BACKEND=gl` (primitives only for now; no texture sampling yet)
+- Vulkan `fabr_render`: instanced draws (model matrix as per-instance attributes, grouped by
+  mesh+material) and frustum culling; `Renderer::last_draw_calls()`
+- player renders through the scene `Camera` component on both backends; material dedup by
+  value; physics step skips empty worlds
+
 Milestone 6: game export — cook a scene into a package and build a player with only the script
 runtimes the game uses.
 
@@ -92,7 +102,8 @@ Milestone 3: model import, materials and default shaders.
 - `crates/fabr_physics` — AABB/sphere colliders, raycasts, rigidbody step, triggers.
 - `crates/fabr_audio` — WAV decode, software mixer, cpal output.
 - `crates/fabr_build` — cook + package + player build CLI.
-- `crates/fabr_player` — exported game runtime binary.
+- `crates/fabr_player` — exported game runtime binary (Vulkan; `FABR_BACKEND=gl` for OpenGL).
+- `crates/fabr_render_gl` — OpenGL 3.3 core backend.
 - `crates/fabr_asset` — mesh data, primitives, glTF/PNG import, materials.
 - `crates/fabr_script` — shared script op table, Lua host, Rust plugin ABI + loader.
 - `crates/fabr_spin` — sample Rust gameplay plugin (cdylib).

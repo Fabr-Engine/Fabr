@@ -10,8 +10,8 @@ use egui::{Color32, ViewportId, pos2};
 use fabr_asset::Material;
 use fabr_math::{Mat4, Vec3};
 use fabr_render::{
-    CameraView, DrawItem, FrameCapture, FrameRequest, MATERIAL_DEFAULT, MESH_CUBE, MESH_PLANE,
-    MESH_SPHERE, Renderer, VIEWPORT_TEXTURE_ID,
+    CameraView, DrawItem, FrameRequest, MATERIAL_DEFAULT, MESH_CUBE, MESH_PLANE, MESH_SPHERE,
+    Renderer, VIEWPORT_TEXTURE_ID,
 };
 use fabr_scene::{Camera, Light, LightKind, MeshKind, MeshRenderer, MeshSource, Scene};
 use fabr_script::ScriptEngine;
@@ -63,6 +63,7 @@ struct Player {
     bench_times: Vec<f64>,
     bench_phases: [f64; 3],
     bench_engine_ms: f64,
+    bench_draw_calls: usize,
     present_mode: String,
     bench_warmup: u64,
 }
@@ -178,6 +179,7 @@ impl Player {
             bench_times: Vec::new(),
             bench_phases: [0.0; 3],
             bench_engine_ms: 0.0,
+            bench_draw_calls: 0,
             present_mode: String::new(),
             bench_warmup: 30,
         })
@@ -334,7 +336,7 @@ impl Player {
         };
         let (rss, hwm) = Self::read_rss_mb();
         println!(
-            "BENCH player=fabr backend=vulkan present={} frames={n} warmup={} avg_ms={:.3} p50_ms={:.3} p95_ms={:.3} p99_ms={:.3} min_ms={:.3} max_ms={:.3} fps={:.1} startup_ms={:.1} rss_mb={:.1} peak_rss_mb={:.1} draws={}",
+            "BENCH player=fabr backend=vulkan present={} frames={n} warmup={} avg_ms={:.3} p50_ms={:.3} p95_ms={:.3} p99_ms={:.3} min_ms={:.3} max_ms={:.3} fps={:.1} startup_ms={:.1} rss_mb={:.1} peak_rss_mb={:.1} objects={} draw_calls={}",
             self.present_mode,
             self.bench_warmup,
             avg,
@@ -347,7 +349,8 @@ impl Player {
             self.startup_ms.unwrap_or(0.0),
             rss,
             hwm,
-            self.frame_objects().len()
+            self.frame_objects().len(),
+            self.bench_draw_calls
         );
         if self.bench_phases[0] > 0.0 {
             let n = n.max(1) as f64;
@@ -361,10 +364,9 @@ impl Player {
         }
     }
 
-    fn sync_render_assets(&mut self, renderer: &mut Renderer) {
-        let objects = self.frame_objects();
+    fn sync_render_assets(&mut self, objects: &[(MeshRenderer, Mat4)], renderer: &mut Renderer) {
         let mut models = Vec::new();
-        for (component, _) in &objects {
+        for (component, _) in objects {
             if let MeshSource::Asset(path) = &component.mesh
                 && !self.assets.model_keys.contains_key(path)
             {
@@ -375,7 +377,7 @@ impl Player {
             self.load_model_asset(renderer, &path);
         }
         let mut pending: Vec<(u64, Material, Option<u64>)> = Vec::new();
-        for (component, _) in &objects {
+        for (component, _) in objects {
             let material = &component.material;
             let texture_path = material.texture.clone().filter(|p| !p.is_empty());
             if let Some(path) = &texture_path
@@ -406,9 +408,12 @@ impl Player {
         }
     }
 
-    fn collect_draws(&self) -> (Vec<DrawItem>, [f32; 3], [f32; 3]) {
+    fn collect_draws(
+        &self,
+        objects: &[(MeshRenderer, Mat4)],
+    ) -> (Vec<DrawItem>, [f32; 3], [f32; 3]) {
         let mut draws = Vec::new();
-        for (component, model) in self.frame_objects() {
+        for (component, model) in objects {
             let mesh = match &component.mesh {
                 MeshSource::Primitive(MeshKind::Cube) => MESH_CUBE,
                 MeshSource::Primitive(MeshKind::Sphere) => MESH_SPHERE,
@@ -428,7 +433,7 @@ impl Player {
             draws.push(DrawItem {
                 mesh,
                 material,
-                model,
+                model: *model,
             });
         }
         let (light_dir, light_color) = self.light_params();
@@ -488,8 +493,9 @@ impl Player {
             return;
         };
         let phase_assets = Instant::now();
-        self.sync_render_assets(&mut renderer);
-        let (draws, light_dir, light_color) = self.collect_draws();
+        let objects = self.frame_objects();
+        self.sync_render_assets(&objects, &mut renderer);
+        let (draws, light_dir, light_color) = self.collect_draws(&objects);
         if self.bench_frames.is_some() && self.frame >= self.bench_warmup {
             self.bench_phases[1] += phase_assets.elapsed().as_secs_f64() * 1000.0;
         }
@@ -515,6 +521,7 @@ impl Player {
         }
         if self.bench_frames.is_some() && self.frame >= self.bench_warmup {
             self.bench_engine_ms += renderer.last_pre_present_ms();
+            self.bench_draw_calls = renderer.last_draw_calls();
         }
         if self.bench_frames.is_some() && std::env::var("FABR_PLAYER_BENCH_NOSYNC").is_err() {
             let _ = renderer.wait_idle();
@@ -540,7 +547,7 @@ impl Player {
         match result {
             Ok(Some(cap)) => {
                 if let Some(path) = &self.shot_path {
-                    if let Err(err) = write_png(path, &cap) {
+                    if let Err(err) = write_png(path, cap.width, cap.height, &cap.rgba) {
                         eprintln!("screenshot failed: {err}");
                         event_loop.exit();
                         return;
@@ -654,23 +661,28 @@ impl ApplicationHandler for Player {
     }
 }
 
-fn write_png(path: &Path, capture: &FrameCapture) -> Result<(), String> {
+fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
     let file =
         std::fs::File::create(path).map_err(|e| format!("create {}: {e}", path.display()))?;
     let writer = std::io::BufWriter::new(file);
-    let mut encoder = png::Encoder::new(writer, capture.width, capture.height);
+    let mut encoder = png::Encoder::new(writer, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder
         .write_header()
         .map_err(|e| format!("png header: {e}"))?;
     writer
-        .write_image_data(&capture.rgba)
+        .write_image_data(rgba)
         .map_err(|e| format!("png data: {e}"))?;
     Ok(())
 }
 
 fn main() {
+    let backend = std::env::var("FABR_BACKEND").unwrap_or_default();
+    if backend == "gl" || backend == "opengl" {
+        run_gl_player();
+        return;
+    }
     let start = Instant::now();
     let player = match Player::load(start) {
         Ok(player) => player,
@@ -683,4 +695,308 @@ fn main() {
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut player = player;
     event_loop.run_app(&mut player).expect("run event loop");
+}
+
+/// OpenGL backend path (`FABR_BACKEND=gl`): same cooked package and script engine, rendered by
+/// the `fabr_render_gl` backend instead of the Vulkan renderer.
+struct GlApp {
+    window: Option<Arc<Window>>,
+    gl: Option<fabr_render_gl::GlRenderer>,
+    engine: ScriptEngine,
+    last_frame: Instant,
+    frame: u64,
+    width: u32,
+    height: u32,
+    shot_path: Option<PathBuf>,
+    shot_frame: u64,
+    max_frames: Option<u64>,
+    seen_errors: usize,
+}
+
+fn run_gl_player() {
+    let root = match find_package_root() {
+        Ok(root) => root,
+        Err(err) => {
+            eprintln!("fabr_player: {err}");
+            std::process::exit(1);
+        }
+    };
+    if let Err(err) = std::env::set_current_dir(&root) {
+        eprintln!("fabr_player: cd {}: {err}", root.display());
+        std::process::exit(1);
+    }
+    let load = (|| -> Result<(PackageManifest, ScriptEngine), String> {
+        let text = std::fs::read_to_string("game.fabr")
+            .map_err(|e| format!("read game.fabr in {}: {e}", root.display()))?;
+        let manifest: PackageManifest =
+            ron::from_str(&text).map_err(|e| format!("parse game.fabr: {e}"))?;
+        let scene = Scene::load(Path::new(&manifest.scene))?;
+        let engine = ScriptEngine::new(&scene);
+        Ok((manifest, engine))
+    })();
+    let (manifest, engine) = match load {
+        Ok(loaded) => loaded,
+        Err(err) => {
+            eprintln!("fabr_player: {err}");
+            std::process::exit(1);
+        }
+    };
+    let seen_errors = engine.errors().len();
+    for err in engine.errors() {
+        eprintln!("[script error] {err}");
+    }
+    println!(
+        "Fabr player: {} — scene {} ({} scripts, backend OpenGL)",
+        manifest.name,
+        manifest.scene,
+        engine.script_count()
+    );
+    let shot_path = std::env::var_os("FABR_PLAYER_SHOT").map(PathBuf::from);
+    let shot_frame = std::env::var("FABR_PLAYER_SHOT_FRAME")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(60);
+    let max_frames = std::env::var("FABR_PLAYER_FRAMES")
+        .ok()
+        .and_then(|v| v.parse().ok());
+    let app = GlApp {
+        window: None,
+        gl: None,
+        engine,
+        last_frame: Instant::now(),
+        frame: 0,
+        width: 1280,
+        height: 720,
+        shot_path,
+        shot_frame,
+        max_frames,
+        seen_errors,
+    };
+    let event_loop = EventLoop::new().expect("create event loop");
+    event_loop.set_control_flow(ControlFlow::Poll);
+    let mut app = app;
+    if let Err(err) = event_loop.run_app(&mut app) {
+        eprintln!("fabr_player: {err}");
+        std::process::exit(1);
+    }
+}
+
+impl GlApp {
+    fn active_camera(&self, width: u32, height: u32) -> fabr_render_gl::GlCamera {
+        use fabr_math::camera::rh::{proj::opengl, view::look_at_mat4};
+        let eye = fabr_math::Vec3::new(1.9, 1.35, 2.5);
+        let mut camera = fabr_render_gl::GlCamera {
+            view: look_at_mat4(eye, fabr_math::Vec3::ZERO, fabr_math::Vec3::Y),
+            proj: opengl::perspective(
+                45f32.to_radians(),
+                width as f32 / height.max(1) as f32,
+                0.1,
+                100.0,
+            ),
+            eye: eye.to_array(),
+        };
+        let aspect = width as f32 / height.max(1) as f32;
+        self.engine.runtime().with_state(|state| {
+            let world = &state.world;
+            for (handle, _) in world.objects() {
+                if !active_in_world(world, handle) {
+                    continue;
+                }
+                let Some(cam) = world.get::<Camera>(handle) else {
+                    continue;
+                };
+                let Some(transform) = world.get::<fabr_scene::Transform>(handle) else {
+                    continue;
+                };
+                let model = world.world_matrix(handle);
+                camera = fabr_render_gl::GlCamera {
+                    view: model.inverse(),
+                    proj: opengl::perspective(
+                        cam.field_of_view.to_radians(),
+                        aspect,
+                        cam.near_clip,
+                        cam.far_clip,
+                    ),
+                    eye: transform.position.to_array(),
+                };
+                break;
+            }
+        });
+        camera
+    }
+
+    fn frame_draws(&self) -> Vec<fabr_render_gl::GlDraw> {
+        let mut draws = Vec::new();
+        self.engine.runtime().with_state(|state| {
+            let world = &state.world;
+            for (handle, _) in world.objects() {
+                if !active_in_world(world, handle) {
+                    continue;
+                }
+                let Some(renderer) = world.get::<MeshRenderer>(handle) else {
+                    continue;
+                };
+                let mesh = match &renderer.mesh {
+                    MeshSource::Primitive(MeshKind::Cube) => fabr_render_gl::GlMesh::Cube,
+                    MeshSource::Primitive(MeshKind::Sphere) => fabr_render_gl::GlMesh::Sphere,
+                    MeshSource::Primitive(MeshKind::Plane) => fabr_render_gl::GlMesh::Plane,
+                    // The GL backend draws built-in primitives only for now.
+                    MeshSource::Asset(_) => continue,
+                };
+                draws.push(fabr_render_gl::GlDraw {
+                    mesh,
+                    material: renderer.material.clone(),
+                    model: world.world_matrix(handle),
+                });
+            }
+        });
+        draws
+    }
+
+    fn current_light(&self) -> ([f32; 3], [f32; 3]) {
+        let mut light_dir = Vec3::new(0.5, 1.0, 0.7).normalize();
+        let mut light_color = Vec3::new(1.0, 0.97, 0.92);
+        self.engine.runtime().with_state(|state| {
+            let world = &state.world;
+            for (handle, _) in world.objects() {
+                if !active_in_world(world, handle) {
+                    continue;
+                }
+                if let Some(light) = world.get::<Light>(handle)
+                    && light.kind == LightKind::Directional
+                {
+                    if let Some(t) = world.get::<fabr_scene::Transform>(handle) {
+                        light_dir = t.forward();
+                    }
+                    light_color = Vec3::from_array(light.color) * light.intensity;
+                    break;
+                }
+            }
+        });
+        (light_dir.to_array(), light_color.to_array())
+    }
+
+    fn draw_frame(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        let now = Instant::now();
+        let real_dt = now.duration_since(self.last_frame).as_secs_f32();
+        self.last_frame = now;
+        let capturing = self.shot_path.is_some();
+        let dt = if capturing {
+            1.0 / 60.0
+        } else {
+            real_dt.min(0.1)
+        };
+        self.engine.update(dt);
+        for line in self.engine.take_logs() {
+            println!("[log] {line}");
+        }
+        let errors = self.engine.errors();
+        while self.seen_errors < errors.len() {
+            eprintln!("[script error] {}", errors[self.seen_errors]);
+            self.seen_errors += 1;
+        }
+        let draws = self.frame_draws();
+        let camera = self.active_camera(self.width, self.height);
+        let (light_dir, light_color) = self.current_light();
+        let capture = capturing && self.frame + 1 >= self.shot_frame;
+        let Some(gl) = self.gl.as_mut() else {
+            return;
+        };
+        let result = gl.draw(
+            &draws,
+            &camera,
+            light_dir,
+            light_color,
+            [0.16, 0.17, 0.20],
+            self.width,
+            self.height,
+            capture,
+        );
+        self.frame += 1;
+        match result {
+            Ok(Some(cap)) => {
+                if let Some(path) = &self.shot_path {
+                    if let Err(err) = write_png(path, cap.width, cap.height, &cap.rgba) {
+                        eprintln!("screenshot failed: {err}");
+                    } else {
+                        println!("screenshot saved to {}", path.display());
+                    }
+                }
+                event_loop.exit();
+                return;
+            }
+            Ok(None) => {}
+            Err(err) => {
+                eprintln!("GL render error: {err}");
+                event_loop.exit();
+                return;
+            }
+        }
+        if let Some(max) = self.max_frames
+            && self.frame >= max
+        {
+            println!("reached {max} frames ({} draws)", draws.len());
+            event_loop.exit();
+            return;
+        }
+        window.request_redraw();
+    }
+}
+
+impl ApplicationHandler for GlApp {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let attrs = WindowAttributes::default()
+            .with_title("Fabr Player (OpenGL)")
+            .with_inner_size(LogicalSize::new(1280.0, 720.0));
+        let window = event_loop.create_window(attrs).expect("create window");
+        let window = Arc::new(window);
+        let size = window.inner_size();
+        self.width = size.width.max(1);
+        self.height = size.height.max(1);
+        match fabr_render_gl::GlRenderer::new(&*window, self.width, self.height) {
+            Ok(gl) => {
+                println!("renderer: {} (OpenGL 3.3 core)", gl.renderer_info());
+                self.gl = Some(gl);
+            }
+            Err(err) => {
+                eprintln!("GL init failed: {err}");
+                event_loop.exit();
+                return;
+            }
+        }
+        self.window = Some(window);
+        self.last_frame = Instant::now();
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        _window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => {
+                self.width = size.width.max(1);
+                self.height = size.height.max(1);
+                if let Some(gl) = self.gl.as_mut() {
+                    gl.resize(self.width, self.height);
+                }
+            }
+            WindowEvent::RedrawRequested => self.draw_frame(event_loop),
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
 }
