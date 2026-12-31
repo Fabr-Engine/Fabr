@@ -30,6 +30,9 @@ pub struct FrameRequest<'a> {
     pub pixels_per_point: f32,
     pub viewport_pixels: Option<(u32, u32)>,
     pub draws: &'a [DrawItem],
+    /// Draw-list change counter. When `Some` and unchanged, the renderer skips re-hashing
+    /// and re-culling the draws. `None` hashes the list itself (editor).
+    pub draws_revision: Option<u64>,
     pub light_dir: [f32; 3],
     pub light_color: [f32; 3],
     pub ambient: [f32; 3],
@@ -59,7 +62,27 @@ pub struct Renderer {
     last_pre_present_ms: f64,
     last_draw_calls: usize,
     direct: bool,
+    query_pool: vk::QueryPool,
+    timestamp_period_ns: f32,
+    gpu_stats: [f64; 5],
+    gpu_samples: u64,
+    pending_queries: bool,
     pub device_name: String,
+}
+
+/// Average per-frame timings collected since the last `take_pass_stats` call.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PassStats {
+    pub gpu_cull_ms: f64,
+    pub gpu_shadow_ms: f64,
+    pub gpu_main_ms: f64,
+    pub gpu_post_ms: f64,
+    pub gpu_total_ms: f64,
+    pub cpu_setup_ms: f64,
+    pub cpu_sort_ms: f64,
+    pub cpu_upload_ms: f64,
+    pub cpu_record_ms: f64,
+    pub samples: u64,
 }
 
 impl Renderer {
@@ -117,6 +140,17 @@ impl Renderer {
         let cmd = unsafe { vk.device.allocate_command_buffers(&alloc) }
             .map_err(|e| format!("allocate_command_buffers: {e}"))?[0];
 
+        let query_info = vk::QueryPoolCreateInfo::default()
+            .query_type(vk::QueryType::TIMESTAMP)
+            .query_count(5);
+        let query_pool = unsafe { vk.device.create_query_pool(&query_info, None) }
+            .map_err(|e| format!("query pool: {e}"))?;
+        let timestamp_period_ns = unsafe {
+            vk.instance
+                .get_physical_device_properties(vk.physical_device)
+        }
+        .limits
+        .timestamp_period;
         let device_name = vk.device_name.clone();
         Ok(Self {
             vk,
@@ -134,6 +168,11 @@ impl Renderer {
             last_pre_present_ms: 0.0,
             last_draw_calls: 0,
             direct,
+            query_pool,
+            timestamp_period_ns,
+            gpu_stats: [0.0; 5],
+            gpu_samples: 0,
+            pending_queries: false,
             device_name,
         })
     }
@@ -155,6 +194,29 @@ impl Renderer {
     /// Draw calls issued by the last frame's scene pass (instanced batches after culling).
     pub fn last_draw_calls(&self) -> usize {
         self.last_draw_calls
+    }
+
+    /// Averages GPU per-pass (timestamp queries) and CPU per-phase timings since the last
+    /// call, then resets the accumulators.
+    pub fn take_pass_stats(&mut self) -> PassStats {
+        let mut stats = PassStats::default();
+        if self.gpu_samples > 0 {
+            let n = self.gpu_samples as f64;
+            stats.gpu_cull_ms = self.gpu_stats[0] / n;
+            stats.gpu_shadow_ms = self.gpu_stats[1] / n;
+            stats.gpu_main_ms = self.gpu_stats[2] / n;
+            stats.gpu_post_ms = self.gpu_stats[3] / n;
+            stats.gpu_total_ms = self.gpu_stats[4] / n;
+            stats.samples = self.gpu_samples;
+        }
+        self.gpu_stats = [0.0; 5];
+        self.gpu_samples = 0;
+        let cpu = self.scene.take_cpu_stats();
+        stats.cpu_setup_ms = cpu[0];
+        stats.cpu_sort_ms = cpu[1];
+        stats.cpu_upload_ms = cpu[2];
+        stats.cpu_record_ms = cpu[3];
+        stats
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -263,6 +325,29 @@ impl Renderer {
     pub fn render(&mut self, req: FrameRequest<'_>) -> Result<Option<FrameCapture>, String> {
         let trace = std::env::var("FABR_RENDER_TRACE").is_ok();
         let t0 = std::time::Instant::now();
+        if self.pending_queries {
+            let mut ticks = [0u64; 5];
+            let read = unsafe {
+                self.vk.device.get_query_pool_results(
+                    self.query_pool,
+                    0,
+                    &mut ticks,
+                    vk::QueryResultFlags::empty(),
+                )
+            };
+            if read.is_ok() {
+                let ms = |a: u64, b: u64| {
+                    (b.saturating_sub(a) as f64) * f64::from(self.timestamp_period_ns) / 1e6
+                };
+                self.gpu_stats[0] += ms(ticks[0], ticks[1]);
+                self.gpu_stats[1] += ms(ticks[1], ticks[2]);
+                self.gpu_stats[2] += ms(ticks[2], ticks[3]);
+                self.gpu_stats[3] += ms(ticks[3], ticks[4]);
+                self.gpu_stats[4] += ms(ticks[0], ticks[4]);
+                self.gpu_samples += 1;
+            }
+            self.pending_queries = false;
+        }
         unsafe {
             self.vk
                 .device
@@ -324,6 +409,9 @@ impl Renderer {
                 .device
                 .begin_command_buffer(self.cmd, &begin)
                 .map_err(|e| format!("begin_command_buffer: {e}"))?;
+            self.vk
+                .device
+                .cmd_reset_query_pool(self.cmd, self.query_pool, 0, 5);
         }
 
         self.last_draw_calls = 0;
@@ -336,8 +424,11 @@ impl Renderer {
                 req.light_color,
                 req.ambient,
                 req.camera,
+                req.draws_revision,
                 Some((framebuffer, extent)),
+                self.query_pool,
             );
+            self.pending_queries = true;
         } else {
             if req.viewport_pixels.is_some() {
                 self.last_draw_calls = self.scene.record(
@@ -348,8 +439,11 @@ impl Renderer {
                     req.light_color,
                     req.ambient,
                     req.camera,
+                    req.draws_revision,
                     None,
+                    self.query_pool,
                 );
+                self.pending_queries = true;
             }
             self.ui.record(
                 &self.vk,

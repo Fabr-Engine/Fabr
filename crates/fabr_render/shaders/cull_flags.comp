@@ -1,0 +1,35 @@
+#version 450
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0) readonly buffer Src { mat4 models[]; };
+layout(set = 0, binding = 2) writeonly buffer Flags { uint flags[]; };
+layout(set = 0, binding = 7) writeonly buffer FlagsShadow { uint flags_shadow[]; };
+layout(push_constant) uniform Push {
+    vec4 planes[6];
+    vec4 light_planes[6];
+    vec4 center_radius;
+    uint start;
+    uint count;
+    uint pad0;
+    uint pad1;
+} pc;
+uint in_frustum(vec4 planes[6], vec3 c, float r) {
+    for (int i = 0; i < 6; i++) {
+        if (dot(planes[i].xyz, c) + planes[i].w < -r) {
+            return 0u;
+        }
+    }
+    return 1u;
+}
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    if (gid >= pc.count) {
+        return;
+    }
+    uint idx = pc.start + gid;
+    mat4 m = models[idx];
+    vec3 c = (m * vec4(pc.center_radius.xyz, 1.0)).xyz;
+    float s = max(length(m[0].xyz), max(length(m[1].xyz), length(m[2].xyz)));
+    float r = pc.center_radius.w * s;
+    flags[idx] = in_frustum(pc.planes, c, r);
+    flags_shadow[idx] = in_frustum(pc.light_planes, c, r);
+}

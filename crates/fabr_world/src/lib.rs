@@ -104,6 +104,7 @@ pub struct World {
     objects: Slab<WorldObject>,
     columns: HashMap<TypeId, Box<dyn Column>>,
     revision: u64,
+    transform_revision: u64,
 }
 
 impl Clone for World {
@@ -116,6 +117,7 @@ impl Clone for World {
                 .map(|(id, col)| (*id, col.clone_box()))
                 .collect(),
             revision: self.revision,
+            transform_revision: self.transform_revision,
         }
     }
 }
@@ -132,6 +134,7 @@ impl World {
             objects: Slab::new(),
             columns: HashMap::new(),
             revision: 0,
+            transform_revision: 0,
         };
         world.ensure_column::<Transform>();
         world
@@ -167,6 +170,12 @@ impl World {
 
     /// Bumped whenever the object/component structure changes (create, destroy, add/remove
     /// component), so renderers can cache derived lists and rebuild when it moves.
+    /// Bumped whenever a Transform or a hierarchy active flag may have been mutated through
+    /// `get_mut`. Cheaper than `revision` for render caches: structural changes also bump it.
+    pub fn transform_revision(&self) -> u64 {
+        self.transform_revision
+    }
+
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -208,6 +217,7 @@ impl World {
             col.rows[index] = Some(Transform::default());
         }
         self.revision = self.revision.wrapping_add(1);
+        self.transform_revision = self.transform_revision.wrapping_add(1);
         handle
     }
 
@@ -232,6 +242,7 @@ impl World {
         let removed = self.objects.remove(handle).is_some();
         if removed {
             self.revision = self.revision.wrapping_add(1);
+            self.transform_revision = self.transform_revision.wrapping_add(1);
         }
         removed
     }
@@ -248,6 +259,7 @@ impl World {
         if let Some(col) = self.column_mut::<T>() {
             col.rows[index] = Some(value);
             self.revision = self.revision.wrapping_add(1);
+            self.transform_revision = self.transform_revision.wrapping_add(1);
             true
         } else {
             false
@@ -260,6 +272,7 @@ impl World {
         let removed = col.rows.get_mut(index)?.take();
         if removed.is_some() {
             self.revision = self.revision.wrapping_add(1);
+            self.transform_revision = self.transform_revision.wrapping_add(1);
         }
         removed
     }
@@ -272,6 +285,11 @@ impl World {
     }
 
     pub fn get_mut<T: Component>(&mut self, handle: Handle<WorldObject>) -> Option<&mut T> {
+        if TypeId::of::<T>() == TypeId::of::<Transform>()
+            || TypeId::of::<T>() == TypeId::of::<WorldObject>()
+        {
+            self.transform_revision = self.transform_revision.wrapping_add(1);
+        }
         self.column_mut::<T>()?
             .rows
             .get_mut(handle.index() as usize)?
@@ -539,6 +557,7 @@ impl World {
             .map(|(id, col)| (*id, col.clone_box()))
             .collect();
         self.revision = snapshot.revision;
+        self.transform_revision = snapshot.transform_revision;
     }
 }
 

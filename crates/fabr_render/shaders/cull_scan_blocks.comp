@@ -1,0 +1,62 @@
+#version 450
+layout(local_size_x = 1024) in;
+layout(set = 0, binding = 2) readonly buffer Flags { uint flags[]; };
+layout(set = 0, binding = 3) writeonly buffer Slots { uint slots[]; };
+layout(set = 0, binding = 7) readonly buffer FlagsShadow { uint flags_shadow[]; };
+layout(set = 0, binding = 8) writeonly buffer SlotsShadow { uint slots_shadow[]; };
+layout(set = 0, binding = 11) readonly buffer Meta { uvec4 batches[]; };
+layout(set = 0, binding = 12) buffer Sums { uint sums[]; };
+layout(set = 0, binding = 13) buffer SumsShadow { uint sums_shadow[]; };
+layout(push_constant) uniform Push {
+    uint phase;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+} pc;
+shared uint wg[1024];
+uint block_scan(uint tid, uint v) {
+    wg[tid] = v;
+    barrier();
+    for (uint d = 1u; d < 1024u; d <<= 1u) {
+        uint t = (tid >= d) ? wg[tid - d] : 0u;
+        barrier();
+        wg[tid] += t;
+        barrier();
+    }
+    uint incl = wg[tid];
+    barrier();
+    return incl;
+}
+void main() {
+    uint b = gl_WorkGroupID.y;
+    uvec4 m = batches[b];
+    uint start = m.x;
+    uint count = m.y;
+    uint block_base = m.z;
+    uint local_block = gl_WorkGroupID.x;
+    uint chunk = local_block * 1024u;
+    if (chunk >= count) {
+        return;
+    }
+    uint tid = gl_LocalInvocationID.x;
+    uint idx = chunk + tid;
+    uint block = block_base + local_block;
+    uint v = (idx < count) ? flags[start + idx] : 0u;
+    uint incl = block_scan(tid, v);
+    if (pc.phase == 0u) {
+        if (tid == 1023u) {
+            sums[block] = incl;
+        }
+    } else if (idx < count) {
+        slots[start + idx] = sums[block] + incl - v;
+    }
+    uint sv = (idx < count) ? flags_shadow[start + idx] : 0u;
+    uint sincl = block_scan(tid, sv);
+    if (pc.phase == 0u) {
+        if (tid == 1023u) {
+            sums_shadow[block] = sincl;
+        }
+    } else if (idx < count) {
+        slots_shadow[start + idx] = sums_shadow[block] + sincl - sv;
+    }
+}

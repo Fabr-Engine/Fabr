@@ -79,6 +79,7 @@ struct Player {
     handle_scratch: Vec<u64>,
     matrix_scratch: Vec<Option<Mat4>>,
     draw_scratch: Vec<DrawItem>,
+    draw_revision: u64,
     present_mode: String,
     bench_warmup: u64,
 }
@@ -198,6 +199,7 @@ impl Player {
             handle_scratch: Vec::new(),
             matrix_scratch: Vec::new(),
             draw_scratch: Vec::new(),
+            draw_revision: u64::MAX,
             present_mode: String::new(),
             bench_warmup: 30,
         })
@@ -394,10 +396,15 @@ impl Player {
     /// transforms for the cached render list.
     fn frame_draws(&mut self, renderer: &mut Renderer) {
         self.rebuild_render_list(renderer);
+        let runtime = self.engine.runtime().clone();
+        let rev = runtime.with_state(|state| state.world.transform_revision());
+        if rev == self.draw_revision {
+            return;
+        }
+        self.draw_revision = rev;
         self.handle_scratch.clear();
         self.handle_scratch
             .extend(self.render_list.iter().map(|e| e.handle));
-        let runtime = self.engine.runtime().clone();
         runtime.with_state(|state| {
             state
                 .world
@@ -510,7 +517,12 @@ impl Player {
         (rss, hwm)
     }
 
-    fn report_bench(&self) {
+    fn report_bench(&mut self) {
+        let stats = self
+            .renderer
+            .as_mut()
+            .map(Renderer::take_pass_stats)
+            .unwrap_or_default();
         let mut times = self.bench_times.clone();
         times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let n = times.len();
@@ -554,6 +566,19 @@ impl Player {
                 self.bench_engine_ms / n
             );
         }
+        println!(
+            "BENCH_PASSES gpu_cull_ms={:.3} gpu_shadow_ms={:.3} gpu_main_ms={:.3} gpu_post_ms={:.3} gpu_total_ms={:.3} cpu_setup_ms={:.3} cpu_sort_ms={:.3} cpu_upload_ms={:.3} cpu_record_ms={:.3} samples={}",
+            stats.gpu_cull_ms,
+            stats.gpu_shadow_ms,
+            stats.gpu_main_ms,
+            stats.gpu_post_ms,
+            stats.gpu_total_ms,
+            stats.cpu_setup_ms,
+            stats.cpu_sort_ms,
+            stats.cpu_upload_ms,
+            stats.cpu_record_ms,
+            stats.samples
+        );
     }
 
     fn draw_frame(&mut self, event_loop: &ActiveEventLoop) {
@@ -607,6 +632,7 @@ impl Player {
             pixels_per_point: ppp,
             viewport_pixels: Some((w.max(16), h.max(16))),
             draws: &self.draw_scratch,
+            draws_revision: Some(self.draw_revision),
             light_dir,
             light_color,
             ambient: [0.16, 0.17, 0.20],
@@ -619,6 +645,9 @@ impl Player {
         if self.bench_frames.is_some() && self.frame >= self.bench_warmup {
             self.bench_engine_ms += renderer.last_pre_present_ms();
             self.bench_draw_calls = renderer.last_draw_calls();
+        }
+        if self.bench_frames.is_some() && self.frame == self.bench_warmup {
+            let _ = renderer.take_pass_stats();
         }
         if self.bench_frames.is_some() && std::env::var("FABR_PLAYER_BENCH_NOSYNC").is_err() {
             let _ = renderer.wait_idle();

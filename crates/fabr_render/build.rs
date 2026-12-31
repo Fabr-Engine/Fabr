@@ -12,6 +12,11 @@ fn main() {
         ("shaders/sprite.frag", "sprite.frag.spv"),
         ("shaders/post.vert", "post.vert.spv"),
         ("shaders/post.frag", "post.frag.spv"),
+        ("shaders/cull_flags.comp", "cull_flags.comp.spv"),
+        ("shaders/cull_scan_blocks.comp", "cull_scan_blocks.comp.spv"),
+        ("shaders/cull_scan_totals.comp", "cull_scan_totals.comp.spv"),
+        ("shaders/cull_scatter.comp", "cull_scatter.comp.spv"),
+        ("shaders/cull_finalize.comp", "cull_finalize.comp.spv"),
     ];
     for (src, dst) in shaders {
         println!("cargo:rerun-if-changed={src}");

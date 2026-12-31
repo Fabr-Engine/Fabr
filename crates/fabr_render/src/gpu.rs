@@ -165,7 +165,19 @@ impl VkCore {
         properties: vk::MemoryPropertyFlags,
         data: &[u8],
     ) -> Result<GpuBuffer, String> {
-        let size = data.len() as vk::DeviceSize;
+        let out = self.create_buffer_size(usage, properties, data.len() as u64)?;
+        if !data.is_empty() && properties.contains(vk::MemoryPropertyFlags::HOST_VISIBLE) {
+            out.write(&self.device, data);
+        }
+        Ok(out)
+    }
+
+    pub fn create_buffer_size(
+        &self,
+        usage: vk::BufferUsageFlags,
+        properties: vk::MemoryPropertyFlags,
+        size: vk::DeviceSize,
+    ) -> Result<GpuBuffer, String> {
         let info = vk::BufferCreateInfo::default()
             .size(size.max(1))
             .usage(usage)
@@ -176,16 +188,12 @@ impl VkCore {
         let memory = self.allocate(&req, properties)?;
         unsafe { self.device.bind_buffer_memory(buffer, memory, 0) }
             .map_err(|e| format!("bind_buffer_memory: {e}"))?;
-        let out = GpuBuffer {
+        Ok(GpuBuffer {
             buffer,
             memory,
             size: size.max(1),
             capacity: size.max(1),
-        };
-        if !data.is_empty() && properties.contains(vk::MemoryPropertyFlags::HOST_VISIBLE) {
-            out.write(&self.device, data);
-        }
-        Ok(out)
+        })
     }
 
     /// Allocates a command buffer, records `f` into it, submits it and waits for completion.

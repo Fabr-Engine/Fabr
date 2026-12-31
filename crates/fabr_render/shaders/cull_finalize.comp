@@ -1,0 +1,36 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 4) readonly buffer Table { uvec4 batches[]; };
+layout(set = 0, binding = 9) readonly buffer TableShadow { uvec4 batches_shadow[]; };
+struct Cmd {
+    uint index_count;
+    uint instance_count;
+    uint first_index;
+    uint vertex_offset;
+    uint first_instance;
+};
+layout(set = 0, binding = 5) writeonly buffer Cmds { Cmd cmds[]; };
+layout(set = 0, binding = 10) writeonly buffer CmdsShadow { Cmd cmds_shadow[]; };
+layout(push_constant) uniform Push {
+    uint batch_count;
+    uint cmd_offset;
+    uint pad0;
+    uint pad1;
+} pc;
+void main() {
+    uint b = gl_GlobalInvocationID.x;
+    if (b >= pc.batch_count) {
+        return;
+    }
+    uint o = pc.cmd_offset + b;
+    cmds[o].index_count = batches[b].x;
+    cmds[o].instance_count = batches[b].w;
+    cmds[o].first_index = 0u;
+    cmds[o].vertex_offset = 0u;
+    cmds[o].first_instance = 0u;
+    cmds_shadow[o].index_count = batches_shadow[b].x;
+    cmds_shadow[o].instance_count = batches_shadow[b].w;
+    cmds_shadow[o].first_index = 0u;
+    cmds_shadow[o].vertex_offset = 0u;
+    cmds_shadow[o].first_instance = 0u;
+}

@@ -1037,6 +1037,7 @@ impl App {
             pixels_per_point: ppp,
             viewport_pixels: viewport_px,
             draws: &draws,
+            draws_revision: None,
             light_dir,
             light_color,
             ambient: [0.16, 0.17, 0.20],

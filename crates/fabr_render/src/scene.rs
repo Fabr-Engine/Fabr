@@ -107,10 +107,67 @@ struct FrameUniform {
 }
 
 /// One mesh instance for the scene pass.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct DrawItem {
     pub mesh: u64,
     pub material: u64,
     pub model: Mat4,
+}
+
+#[derive(Clone)]
+struct Batch {
+    mesh: u64,
+    shader: ShaderKind,
+    descriptor: vk::DescriptorSet,
+    index_count: u32,
+    start: usize,
+    count: u32,
+    center: Vec3,
+    radius: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct CullPush {
+    planes: [[f32; 4]; 6],
+    light_planes: [[f32; 4]; 6],
+    center_radius: [f32; 4],
+    start: u32,
+    count: u32,
+    pad: [u32; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct ScanPush {
+    batch_count: u32,
+    pad: [u32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct ScatterPush {
+    start: u32,
+    count: u32,
+    pad: [u32; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct FinalizePush {
+    batch_count: u32,
+    cmd_offset: u32,
+    pad: [u32; 2],
+}
+
+const MAX_BATCHES: usize = 4096;
+
+struct InstanceCache {
+    fingerprint: u64,
+    epoch: u64,
+    batches: Vec<Batch>,
+    light_view_proj: Mat4,
 }
 
 struct GpuMesh {
@@ -186,8 +243,38 @@ pub struct ScenePass {
     meshes: HashMap<u64, GpuMesh>,
     textures: HashMap<u64, GpuTexture>,
     materials: HashMap<u64, MaterialEntry>,
-    instance_buffer: Option<GpuBuffer>,
-    instance_cap: u64,
+    cull_pipeline_layout: vk::PipelineLayout,
+    cull_set: vk::DescriptorSet,
+    cull_flags_pipeline: vk::Pipeline,
+    cull_scan_blocks_pipeline: vk::Pipeline,
+    cull_scan_totals_pipeline: vk::Pipeline,
+    cull_scatter_pipeline: vk::Pipeline,
+    cull_finalize_pipeline: vk::Pipeline,
+    src_buffer: Option<GpuBuffer>,
+    src_staging: Option<GpuBuffer>,
+    visible_buffer: Option<GpuBuffer>,
+    cull_flags_buffer: Option<GpuBuffer>,
+    cull_slots_buffer: Option<GpuBuffer>,
+    batch_table_buffer: Option<GpuBuffer>,
+    indirect_buffer: Option<GpuBuffer>,
+    visible_shadow_buffer: Option<GpuBuffer>,
+    cull_flags_shadow_buffer: Option<GpuBuffer>,
+    cull_slots_shadow_buffer: Option<GpuBuffer>,
+    batch_table_shadow_buffer: Option<GpuBuffer>,
+    indirect_shadow_buffer: Option<GpuBuffer>,
+    cull_meta_buffer: Option<GpuBuffer>,
+    cull_sums_buffer: Option<GpuBuffer>,
+    cull_sums_shadow_buffer: Option<GpuBuffer>,
+    cull_sums_cap: u64,
+    cull_max_blocks: u32,
+    gpu_instance_cap: u64,
+    batch_table_cap: u64,
+    indirect_cap: u64,
+    cull_descriptors_valid: bool,
+    resource_epoch: u64,
+    instance_cache: Option<InstanceCache>,
+    cpu_stats: [f64; 4],
+    cpu_samples: u64,
     scene_target: Option<SceneTarget>,
     output_target: Option<OutputTarget>,
 }
@@ -309,6 +396,72 @@ impl ScenePass {
         let shadow_sampler = unsafe { vk.device.create_sampler(&shadow_sampler_info, None) }
             .map_err(|e| format!("shadow sampler: {e}"))?;
 
+        // Compute culling resources: one storage-buffer descriptor set shared by the cull
+        // shaders (0 src, 1 visible, 2 flags, 3 slots, 4 batch table, 5 indirect cmds).
+        let cull_bindings: Vec<vk::DescriptorSetLayoutBinding> = (0..14)
+            .map(|b| {
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(b)
+                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::COMPUTE)
+            })
+            .collect();
+        let cull_layout_info =
+            vk::DescriptorSetLayoutCreateInfo::default().bindings(&cull_bindings);
+        let cull_layout = unsafe {
+            vk.device
+                .create_descriptor_set_layout(&cull_layout_info, None)
+        }
+        .map_err(|e| format!("cull descriptor layout: {e}"))?;
+        let cull_push = vk::PushConstantRange::default()
+            .stage_flags(vk::ShaderStageFlags::COMPUTE)
+            .offset(0)
+            .size(224);
+        let cull_set_layouts = [cull_layout];
+        let cull_push_ranges = [cull_push];
+        let cull_layout_create = vk::PipelineLayoutCreateInfo::default()
+            .set_layouts(&cull_set_layouts)
+            .push_constant_ranges(&cull_push_ranges);
+        let cull_pipeline_layout =
+            unsafe { vk.device.create_pipeline_layout(&cull_layout_create, None) }
+                .map_err(|e| format!("cull pipeline layout: {e}"))?;
+        let cull_pool_sizes = [vk::DescriptorPoolSize {
+            ty: vk::DescriptorType::STORAGE_BUFFER,
+            descriptor_count: 14,
+        }];
+        let cull_pool_info = vk::DescriptorPoolCreateInfo::default()
+            .max_sets(1)
+            .pool_sizes(&cull_pool_sizes);
+        let cull_pool = unsafe { vk.device.create_descriptor_pool(&cull_pool_info, None) }
+            .map_err(|e| format!("cull descriptor pool: {e}"))?;
+        let cull_set = allocate_set(&vk.device, cull_pool, cull_layout)?;
+        let cull_flags_pipeline = create_compute_pipeline(
+            &vk.device,
+            cull_pipeline_layout,
+            include_bytes!(concat!(env!("OUT_DIR"), "/cull_flags.comp.spv")),
+        )?;
+        let cull_scan_blocks_pipeline = create_compute_pipeline(
+            &vk.device,
+            cull_pipeline_layout,
+            include_bytes!(concat!(env!("OUT_DIR"), "/cull_scan_blocks.comp.spv")),
+        )?;
+        let cull_scan_totals_pipeline = create_compute_pipeline(
+            &vk.device,
+            cull_pipeline_layout,
+            include_bytes!(concat!(env!("OUT_DIR"), "/cull_scan_totals.comp.spv")),
+        )?;
+        let cull_scatter_pipeline = create_compute_pipeline(
+            &vk.device,
+            cull_pipeline_layout,
+            include_bytes!(concat!(env!("OUT_DIR"), "/cull_scatter.comp.spv")),
+        )?;
+        let cull_finalize_pipeline = create_compute_pipeline(
+            &vk.device,
+            cull_pipeline_layout,
+            include_bytes!(concat!(env!("OUT_DIR"), "/cull_finalize.comp.spv")),
+        )?;
+
         let pool_sizes = [
             vk::DescriptorPoolSize {
                 ty: vk::DescriptorType::UNIFORM_BUFFER,
@@ -404,8 +557,38 @@ impl ScenePass {
             meshes: HashMap::new(),
             textures: HashMap::new(),
             materials: HashMap::new(),
-            instance_buffer: None,
-            instance_cap: 0,
+            cull_pipeline_layout,
+            cull_set,
+            cull_flags_pipeline,
+            cull_scan_blocks_pipeline,
+            cull_scan_totals_pipeline,
+            cull_scatter_pipeline,
+            cull_finalize_pipeline,
+            src_buffer: None,
+            src_staging: None,
+            visible_buffer: None,
+            cull_flags_buffer: None,
+            cull_slots_buffer: None,
+            batch_table_buffer: None,
+            indirect_buffer: None,
+            visible_shadow_buffer: None,
+            cull_flags_shadow_buffer: None,
+            cull_slots_shadow_buffer: None,
+            batch_table_shadow_buffer: None,
+            indirect_shadow_buffer: None,
+            cull_meta_buffer: None,
+            cull_sums_buffer: None,
+            cull_sums_shadow_buffer: None,
+            cull_sums_cap: 0,
+            cull_max_blocks: 0,
+            gpu_instance_cap: 0,
+            batch_table_cap: 0,
+            indirect_cap: 0,
+            cull_descriptors_valid: false,
+            resource_epoch: 0,
+            instance_cache: None,
+            cpu_stats: [0.0; 4],
+            cpu_samples: 0,
             scene_target: None,
             output_target: None,
         };
@@ -534,6 +717,20 @@ impl ScenePass {
         Ok(())
     }
 
+    /// Average CPU ms per record phase (setup, sort, upload, record commands) since last call.
+    pub fn take_cpu_stats(&mut self) -> [f64; 4] {
+        let mut out = [0.0; 4];
+        if self.cpu_samples > 0 {
+            let n = self.cpu_samples as f64;
+            for (out, stat) in out.iter_mut().zip(self.cpu_stats) {
+                *out = stat / n;
+            }
+        }
+        self.cpu_stats = [0.0; 4];
+        self.cpu_samples = 0;
+        out
+    }
+
     /// Render pass of the direct-to-swapchain post pass (player without editor UI).
     pub fn direct_render_pass(&self) -> vk::RenderPass {
         self.direct_post_render_pass
@@ -545,6 +742,7 @@ impl ScenePass {
     }
 
     pub fn sync_mesh(&mut self, vk: &VkCore, key: u64, mesh: &MeshData) -> Result<(), String> {
+        self.resource_epoch = self.resource_epoch.wrapping_add(1);
         if let Some(old) = self.meshes.remove(&key) {
             old.vertex_buffer.destroy(&vk.device);
             old.index_buffer.destroy(&vk.device);
@@ -580,6 +778,7 @@ impl ScenePass {
     }
 
     pub fn remove_mesh(&mut self, vk: &VkCore, key: u64) {
+        self.resource_epoch = self.resource_epoch.wrapping_add(1);
         if let Some(old) = self.meshes.remove(&key) {
             old.vertex_buffer.destroy(&vk.device);
             old.index_buffer.destroy(&vk.device);
@@ -740,6 +939,7 @@ impl ScenePass {
         material: &Material,
         texture: Option<u64>,
     ) -> Result<(), String> {
+        self.resource_epoch = self.resource_epoch.wrapping_add(1);
         let texture = texture.filter(|t| self.textures.contains_key(t));
         let params = MaterialUniform {
             base_color: material.base_color,
@@ -774,6 +974,7 @@ impl ScenePass {
     }
 
     pub fn remove_material(&mut self, vk: &VkCore, key: u64) {
+        self.resource_epoch = self.resource_epoch.wrapping_add(1);
         if key == MATERIAL_DEFAULT {
             return;
         }
@@ -820,6 +1021,456 @@ impl ScenePass {
         unsafe { vk.device.update_descriptor_sets(&writes, &[]) };
     }
 
+    fn write_cull_descriptors(&self, vk: &VkCore) {
+        let ptr =
+            |b: &Option<GpuBuffer>| b.as_ref().map(|b| b.buffer).unwrap_or(vk::Buffer::null());
+        let buffers = [
+            ptr(&self.src_buffer),
+            ptr(&self.visible_buffer),
+            ptr(&self.cull_flags_buffer),
+            ptr(&self.cull_slots_buffer),
+            ptr(&self.batch_table_buffer),
+            ptr(&self.indirect_buffer),
+            ptr(&self.visible_shadow_buffer),
+            ptr(&self.cull_flags_shadow_buffer),
+            ptr(&self.cull_slots_shadow_buffer),
+            ptr(&self.batch_table_shadow_buffer),
+            ptr(&self.indirect_shadow_buffer),
+            ptr(&self.cull_meta_buffer),
+            ptr(&self.cull_sums_buffer),
+            ptr(&self.cull_sums_shadow_buffer),
+        ];
+        let infos: Vec<vk::DescriptorBufferInfo> = buffers
+            .iter()
+            .map(|&buffer| {
+                vk::DescriptorBufferInfo::default()
+                    .buffer(buffer)
+                    .offset(0)
+                    .range(vk::WHOLE_SIZE)
+            })
+            .collect();
+        let writes: Vec<vk::WriteDescriptorSet> = infos
+            .iter()
+            .enumerate()
+            .map(|(i, info)| {
+                vk::WriteDescriptorSet::default()
+                    .dst_set(self.cull_set)
+                    .dst_binding(i as u32)
+                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                    .buffer_info(std::slice::from_ref(info))
+            })
+            .collect();
+        unsafe { vk.device.update_descriptor_sets(&writes, &[]) };
+    }
+
+    fn ensure_cull_resources(
+        &mut self,
+        vk: &VkCore,
+        cmd: vk::CommandBuffer,
+        upload: Option<&[Mat4]>,
+        batches: &[Batch],
+        table_dirty: bool,
+    ) -> Result<(), String> {
+        if batches.len() > MAX_BATCHES {
+            return Err(format!("too many draw batches ({})", batches.len()));
+        }
+        let needed_instances = match upload {
+            Some(models) => std::mem::size_of_val(models) as u64,
+            None => self.gpu_instance_cap,
+        };
+        if needed_instances == 0 {
+            return Ok(());
+        }
+        let mut recreate_desc = !self.cull_descriptors_valid;
+        if self.gpu_instance_cap < needed_instances || self.src_buffer.is_none() {
+            let cap = needed_instances.max(4096).next_power_of_two();
+            for old in [
+                self.src_buffer.take(),
+                self.src_staging.take(),
+                self.visible_buffer.take(),
+                self.cull_flags_buffer.take(),
+                self.cull_slots_buffer.take(),
+                self.visible_shadow_buffer.take(),
+                self.cull_flags_shadow_buffer.take(),
+                self.cull_slots_shadow_buffer.take(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                old.destroy(&vk.device);
+            }
+            let dev = vk::MemoryPropertyFlags::DEVICE_LOCAL;
+            let host =
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+            self.src_buffer = Some(vk.create_buffer_size(
+                vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
+                dev,
+                cap,
+            )?);
+            self.src_staging =
+                Some(vk.create_buffer_size(vk::BufferUsageFlags::TRANSFER_SRC, host, cap)?);
+            self.visible_buffer = Some(vk.create_buffer_size(
+                vk::BufferUsageFlags::STORAGE_BUFFER
+                    | vk::BufferUsageFlags::VERTEX_BUFFER
+                    | vk::BufferUsageFlags::TRANSFER_DST,
+                dev,
+                cap,
+            )?);
+            let aux = (cap / 16).max(4);
+            self.cull_flags_buffer =
+                Some(vk.create_buffer_size(vk::BufferUsageFlags::STORAGE_BUFFER, dev, aux)?);
+            self.cull_slots_buffer =
+                Some(vk.create_buffer_size(vk::BufferUsageFlags::STORAGE_BUFFER, dev, aux)?);
+            self.visible_shadow_buffer = Some(vk.create_buffer_size(
+                vk::BufferUsageFlags::STORAGE_BUFFER
+                    | vk::BufferUsageFlags::VERTEX_BUFFER
+                    | vk::BufferUsageFlags::TRANSFER_DST,
+                dev,
+                cap,
+            )?);
+            self.cull_flags_shadow_buffer =
+                Some(vk.create_buffer_size(vk::BufferUsageFlags::STORAGE_BUFFER, dev, aux)?);
+            self.cull_slots_shadow_buffer =
+                Some(vk.create_buffer_size(vk::BufferUsageFlags::STORAGE_BUFFER, dev, aux)?);
+            self.gpu_instance_cap = cap;
+            recreate_desc = true;
+        }
+        let table_bytes = (batches.len() * 16) as u64;
+        if self.batch_table_cap < table_bytes || self.batch_table_buffer.is_none() {
+            for old in [
+                self.batch_table_buffer.take(),
+                self.batch_table_shadow_buffer.take(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                old.destroy(&vk.device);
+            }
+            let cap = table_bytes.max(64).next_power_of_two();
+            let host =
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+            self.batch_table_buffer =
+                Some(vk.create_buffer_size(vk::BufferUsageFlags::STORAGE_BUFFER, host, cap)?);
+            self.batch_table_shadow_buffer =
+                Some(vk.create_buffer_size(vk::BufferUsageFlags::STORAGE_BUFFER, host, cap)?);
+            self.batch_table_cap = cap;
+            recreate_desc = true;
+        }
+        let indirect_bytes = (batches.len() * 20 * 2) as u64;
+        if self.indirect_cap < indirect_bytes || self.indirect_buffer.is_none() {
+            for old in [
+                self.indirect_buffer.take(),
+                self.indirect_shadow_buffer.take(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                old.destroy(&vk.device);
+            }
+            let cap = indirect_bytes.max(64).next_power_of_two();
+            let usage =
+                vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::INDIRECT_BUFFER;
+            self.indirect_buffer =
+                Some(vk.create_buffer_size(usage, vk::MemoryPropertyFlags::DEVICE_LOCAL, cap)?);
+            self.indirect_shadow_buffer =
+                Some(vk.create_buffer_size(usage, vk::MemoryPropertyFlags::DEVICE_LOCAL, cap)?);
+            self.indirect_cap = cap;
+            recreate_desc = true;
+        }
+        let mut blocks = 0u32;
+        let mut max_blocks = 0u32;
+        for b in batches {
+            let nb = b.count.div_ceil(1024);
+            blocks += nb;
+            max_blocks = max_blocks.max(nb);
+        }
+        let meta_bytes = (batches.len() * 16).max(16) as u64;
+        if self
+            .cull_meta_buffer
+            .as_ref()
+            .is_none_or(|b| b.size < meta_bytes)
+        {
+            if let Some(old) = self.cull_meta_buffer.take() {
+                old.destroy(&vk.device);
+            }
+            self.cull_meta_buffer = Some(vk.create_buffer_size(
+                vk::BufferUsageFlags::STORAGE_BUFFER,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+                meta_bytes,
+            )?);
+            recreate_desc = true;
+        }
+        let sums_need = (blocks as u64 * 4).max(16);
+        if sums_need > self.cull_sums_cap || self.cull_sums_buffer.is_none() {
+            let cap = sums_need.next_power_of_two();
+            for old in [
+                self.cull_sums_buffer.take(),
+                self.cull_sums_shadow_buffer.take(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                old.destroy(&vk.device);
+            }
+            let usage = vk::BufferUsageFlags::STORAGE_BUFFER;
+            self.cull_sums_buffer =
+                Some(vk.create_buffer_size(usage, vk::MemoryPropertyFlags::DEVICE_LOCAL, cap)?);
+            self.cull_sums_shadow_buffer =
+                Some(vk.create_buffer_size(usage, vk::MemoryPropertyFlags::DEVICE_LOCAL, cap)?);
+            self.cull_sums_cap = cap;
+            recreate_desc = true;
+        }
+        self.cull_max_blocks = max_blocks.max(1);
+        if recreate_desc || !self.cull_descriptors_valid {
+            self.write_cull_descriptors(vk);
+            self.cull_descriptors_valid = true;
+        }
+        if table_dirty {
+            let mut words: Vec<u32> = Vec::with_capacity(batches.len() * 4);
+            for b in batches {
+                words.extend_from_slice(&[b.index_count, b.start as u32, b.count, 0]);
+            }
+            for table in [&self.batch_table_buffer, &self.batch_table_shadow_buffer]
+                .into_iter()
+                .flatten()
+            {
+                table.write(&vk.device, bytemuck::cast_slice(&words));
+            }
+            if let Some(meta) = &self.cull_meta_buffer {
+                let mut meta_words: Vec<u32> = Vec::with_capacity(batches.len() * 4);
+                let mut block_base = 0u32;
+                for b in batches {
+                    let nb = b.count.div_ceil(1024);
+                    meta_words.extend_from_slice(&[b.start as u32, b.count, block_base, nb]);
+                    block_base += nb;
+                }
+                meta.write(&vk.device, bytemuck::cast_slice(&meta_words));
+            }
+        }
+        if let Some(models) = upload {
+            let size = std::mem::size_of_val(models) as u64;
+            if let (Some(staging), Some(src)) = (&self.src_staging, &self.src_buffer) {
+                staging.write(&vk.device, bytemuck::cast_slice(models));
+                unsafe {
+                    vk.device.cmd_copy_buffer(
+                        cmd,
+                        staging.buffer,
+                        src.buffer,
+                        &[vk::BufferCopy::default()
+                            .src_offset(0)
+                            .dst_offset(0)
+                            .size(size)],
+                    );
+                }
+            }
+            cmd_buffer_barrier(
+                vk,
+                cmd,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::AccessFlags::TRANSFER_WRITE,
+                vk::AccessFlags::SHADER_READ,
+            );
+        }
+        Ok(())
+    }
+
+    /// Records one GPU culling pass over all batches: frustum flags, per-batch prefix scan,
+    /// compaction into the visible instance buffer and indirect draw commands.
+    fn dispatch_cull(
+        &self,
+        vk: &VkCore,
+        cmd: vk::CommandBuffer,
+        set: vk::DescriptorSet,
+        planes: &[Vec4; 6],
+        light_planes: &[Vec4; 6],
+        batches: &[Batch],
+    ) {
+        let plane_array: [[f32; 4]; 6] = std::array::from_fn(|i| planes[i].to_array());
+        let light_plane_array: [[f32; 4]; 6] = std::array::from_fn(|i| light_planes[i].to_array());
+        let set = [set];
+        unsafe {
+            vk.device.cmd_bind_descriptor_sets(
+                cmd,
+                vk::PipelineBindPoint::COMPUTE,
+                self.cull_pipeline_layout,
+                0,
+                &set,
+                &[],
+            );
+            vk.device.cmd_bind_pipeline(
+                cmd,
+                vk::PipelineBindPoint::COMPUTE,
+                self.cull_flags_pipeline,
+            );
+            for batch in batches {
+                let push = CullPush {
+                    planes: plane_array,
+                    light_planes: light_plane_array,
+                    center_radius: [batch.center.x, batch.center.y, batch.center.z, batch.radius],
+                    start: batch.start as u32,
+                    count: batch.count,
+                    pad: [0; 2],
+                };
+                vk.device.cmd_push_constants(
+                    cmd,
+                    self.cull_pipeline_layout,
+                    vk::ShaderStageFlags::COMPUTE,
+                    0,
+                    bytemuck::bytes_of(&push),
+                );
+                vk.device.cmd_dispatch(cmd, batch.count.div_ceil(256), 1, 1);
+            }
+        }
+        cmd_buffer_barrier(
+            vk,
+            cmd,
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            vk::AccessFlags::SHADER_WRITE,
+            vk::AccessFlags::SHADER_READ,
+        );
+        let grid = (self.cull_max_blocks, batches.len() as u32);
+        let blocks_push = |phase: u32| ScanPush {
+            batch_count: phase,
+            pad: [0; 3],
+        };
+        unsafe {
+            vk.device.cmd_bind_pipeline(
+                cmd,
+                vk::PipelineBindPoint::COMPUTE,
+                self.cull_scan_blocks_pipeline,
+            );
+            let push = blocks_push(0);
+            vk.device.cmd_push_constants(
+                cmd,
+                self.cull_pipeline_layout,
+                vk::ShaderStageFlags::COMPUTE,
+                0,
+                bytemuck::bytes_of(&push),
+            );
+            vk.device.cmd_dispatch(cmd, grid.0, grid.1, 1);
+        }
+        cmd_buffer_barrier(
+            vk,
+            cmd,
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            vk::AccessFlags::SHADER_WRITE,
+            vk::AccessFlags::SHADER_READ,
+        );
+        let totals_push = ScanPush {
+            batch_count: batches.len() as u32,
+            pad: [0; 3],
+        };
+        unsafe {
+            vk.device.cmd_bind_pipeline(
+                cmd,
+                vk::PipelineBindPoint::COMPUTE,
+                self.cull_scan_totals_pipeline,
+            );
+            vk.device.cmd_push_constants(
+                cmd,
+                self.cull_pipeline_layout,
+                vk::ShaderStageFlags::COMPUTE,
+                0,
+                bytemuck::bytes_of(&totals_push),
+            );
+            vk.device.cmd_dispatch(cmd, 1, 1, 1);
+        }
+        cmd_buffer_barrier(
+            vk,
+            cmd,
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            vk::AccessFlags::SHADER_WRITE,
+            vk::AccessFlags::SHADER_READ,
+        );
+        unsafe {
+            vk.device.cmd_bind_pipeline(
+                cmd,
+                vk::PipelineBindPoint::COMPUTE,
+                self.cull_scan_blocks_pipeline,
+            );
+            let push = blocks_push(1);
+            vk.device.cmd_push_constants(
+                cmd,
+                self.cull_pipeline_layout,
+                vk::ShaderStageFlags::COMPUTE,
+                0,
+                bytemuck::bytes_of(&push),
+            );
+            vk.device.cmd_dispatch(cmd, grid.0, grid.1, 1);
+        }
+        cmd_buffer_barrier(
+            vk,
+            cmd,
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            vk::AccessFlags::SHADER_WRITE,
+            vk::AccessFlags::SHADER_READ,
+        );
+        unsafe {
+            vk.device.cmd_bind_pipeline(
+                cmd,
+                vk::PipelineBindPoint::COMPUTE,
+                self.cull_scatter_pipeline,
+            );
+            for batch in batches {
+                let push = ScatterPush {
+                    start: batch.start as u32,
+                    count: batch.count,
+                    pad: [0; 2],
+                };
+                vk.device.cmd_push_constants(
+                    cmd,
+                    self.cull_pipeline_layout,
+                    vk::ShaderStageFlags::COMPUTE,
+                    0,
+                    bytemuck::bytes_of(&push),
+                );
+                vk.device.cmd_dispatch(cmd, batch.count.div_ceil(256), 1, 1);
+            }
+        }
+        cmd_buffer_barrier(
+            vk,
+            cmd,
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            vk::AccessFlags::SHADER_WRITE,
+            vk::AccessFlags::SHADER_READ,
+        );
+        let fin_push = FinalizePush {
+            batch_count: batches.len() as u32,
+            cmd_offset: 0,
+            pad: [0; 2],
+        };
+        unsafe {
+            vk.device.cmd_bind_pipeline(
+                cmd,
+                vk::PipelineBindPoint::COMPUTE,
+                self.cull_finalize_pipeline,
+            );
+            vk.device.cmd_push_constants(
+                cmd,
+                self.cull_pipeline_layout,
+                vk::ShaderStageFlags::COMPUTE,
+                0,
+                bytemuck::bytes_of(&fin_push),
+            );
+            vk.device
+                .cmd_dispatch(cmd, (batches.len() as u32).div_ceil(64), 1, 1);
+        }
+        cmd_buffer_barrier(
+            vk,
+            cmd,
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            vk::PipelineStageFlags::VERTEX_INPUT | vk::PipelineStageFlags::DRAW_INDIRECT,
+            vk::AccessFlags::SHADER_WRITE,
+            vk::AccessFlags::VERTEX_ATTRIBUTE_READ | vk::AccessFlags::INDIRECT_COMMAND_READ,
+        );
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn record(
         &mut self,
@@ -830,7 +1481,9 @@ impl ScenePass {
         light_color: [f32; 3],
         ambient: [f32; 3],
         camera: Option<CameraView>,
+        draws_revision: Option<u64>,
         direct: Option<(vk::Framebuffer, vk::Extent2D)>,
+        query_pool: vk::QueryPool,
     ) -> usize {
         let Some(scene_extent) = self.scene_target.as_ref().map(|t| t.extent) else {
             return 0;
@@ -838,8 +1491,8 @@ impl ScenePass {
         let Some(out_extent) = self.output_target.as_ref().map(|t| t.extent) else {
             return 0;
         };
+        let cpu_t0 = std::time::Instant::now();
         let eye = camera.map(|c| c.eye).unwrap_or(CAMERA_EYE);
-
         let aspect = scene_extent.width as f32 / scene_extent.height as f32;
         let (view, proj) = match camera {
             Some(camera) => (camera.view, camera.proj),
@@ -851,117 +1504,188 @@ impl ScenePass {
         let view_proj = proj * view;
         let planes = frustum_planes(&view_proj);
 
-        struct Batch {
-            mesh: u64,
-            shader: ShaderKind,
-            descriptor: vk::DescriptorSet,
-            index_count: u32,
-            start: usize,
-            count: u32,
-        }
-        let mut batches: Vec<Batch> = Vec::new();
-        let mut batch_index: HashMap<(u64, u64), usize> = HashMap::new();
-        let mut depths: Vec<f32> = Vec::with_capacity(draws.len());
-        let mut models: Vec<Mat4> = Vec::with_capacity(draws.len());
-        let mut bounds_min = Vec3::splat(f32::INFINITY);
-        let mut bounds_max = Vec3::splat(f32::NEG_INFINITY);
-        let mut last_key: Option<(u64, u64)> = None;
-        let mut last_mesh: Option<(ShaderKind, vk::DescriptorSet, u32, Vec3, f32)> = None;
-        for draw in draws {
-            let key = (draw.mesh, draw.material);
-            let (shader, descriptor, index_count, center, radius) = match last_key {
-                Some(last) if last == key => last_mesh.expect("cached"),
-                _ => {
-                    let Some(mesh) = self.meshes.get(&draw.mesh) else {
-                        continue;
-                    };
-                    let Some(material) = self
-                        .materials
-                        .get(&draw.material)
-                        .or_else(|| self.materials.get(&MATERIAL_DEFAULT))
-                    else {
-                        continue;
-                    };
-                    let cached = (
-                        material.shader,
-                        material.descriptor,
-                        mesh.index_count,
-                        mesh.center,
-                        mesh.radius,
-                    );
-                    last_key = Some(key);
-                    last_mesh = Some(cached);
-                    cached
-                }
-            };
-            let m = &draw.model;
-            let world_center = Vec3::new(
-                m.x_axis.x * center.x + m.y_axis.x * center.y + m.z_axis.x * center.z + m.w_axis.x,
-                m.x_axis.y * center.x + m.y_axis.y * center.y + m.z_axis.y * center.z + m.w_axis.y,
-                m.x_axis.z * center.x + m.y_axis.z * center.y + m.z_axis.z * center.z + m.w_axis.z,
-            );
-            let axis_sq = |a: &Vec4| a.x * a.x + a.y * a.y + a.z * a.z;
-            let scale_sq = axis_sq(&m.x_axis)
-                .max(axis_sq(&m.y_axis))
-                .max(axis_sq(&m.z_axis));
-            let world_radius = radius * scale_sq.sqrt();
-            if !sphere_in_frustum(&planes, world_center, world_radius) {
-                continue;
+        // Fingerprint of everything the instance list depends on: draws, camera, light
+        // direction, resource epoch and debug skip flags. Four independent lanes keep the
+        // per-word multiply from serialising over 1M draws.
+        const FNV_OFFSET: u64 = 0xcbf29ce484222325;
+        const FNV_PRIME: u64 = 0x100000001b3;
+        let mut lanes = [FNV_OFFSET; 4];
+        let mut n = 0usize;
+        let fold = |v: u64, lanes: &mut [u64; 4], n: &mut usize| {
+            let lane = &mut lanes[*n & 3];
+            *lane = (*lane ^ v).wrapping_mul(FNV_PRIME);
+            *n += 1;
+        };
+        match draws_revision {
+            Some(rev) => {
+                fold(rev, &mut lanes, &mut n);
+                fold(draws.len() as u64, &mut lanes, &mut n);
             }
-            bounds_min = bounds_min.min(world_center - Vec3::splat(world_radius));
-            bounds_max = bounds_max.max(world_center + Vec3::splat(world_radius));
-            let view_z = view.transform_point3(world_center).z;
-            let slot = match batch_index.get(&key) {
-                Some(&slot) => slot,
-                None => {
-                    batches.push(Batch {
-                        mesh: draw.mesh,
-                        shader,
-                        descriptor,
-                        index_count,
-                        start: models.len(),
-                        count: 0,
+            None => {
+                let draw_words: &[u64] = bytemuck::cast_slice(draws);
+                for &v in draw_words {
+                    fold(v, &mut lanes, &mut n);
+                }
+            }
+        }
+        for v in light_dir {
+            fold(u64::from(v.to_bits()), &mut lanes, &mut n);
+        }
+        fold(self.resource_epoch, &mut lanes, &mut n);
+        let skip_shadow = std::env::var_os("FABR_SKIP_SHADOW").is_some();
+        let skip_main = std::env::var_os("FABR_SKIP_MAIN").is_some();
+        let skip_post = std::env::var_os("FABR_SKIP_POST").is_some();
+        fold(u64::from(skip_shadow), &mut lanes, &mut n);
+        fold(u64::from(skip_main), &mut lanes, &mut n);
+        fold(u64::from(skip_post), &mut lanes, &mut n);
+        let fp = lanes[0]
+            .wrapping_mul(FNV_PRIME)
+            .wrapping_add(lanes[1].rotate_left(17))
+            .wrapping_add(lanes[2].rotate_left(31))
+            .wrapping_add(lanes[3].rotate_left(47));
+
+        let cached_hit = self
+            .instance_cache
+            .as_ref()
+            .is_some_and(|c| c.fingerprint == fp && c.epoch == self.resource_epoch);
+        let batches: Vec<Batch>;
+        let light_view_proj: Mat4;
+        let mut upload: Option<Vec<Mat4>> = None;
+        let cpu_t_cull;
+        let cpu_t_sort;
+        if cached_hit {
+            let cache = self.instance_cache.as_ref().expect("cache hit");
+            batches = cache.batches.clone();
+            light_view_proj = cache.light_view_proj;
+            cpu_t_cull = cpu_t0.elapsed().as_secs_f64() * 1000.0;
+            cpu_t_sort = cpu_t_cull;
+        } else {
+            let mut new_batches: Vec<Batch> = Vec::new();
+            let mut batch_index: HashMap<(u64, u64), usize> = HashMap::new();
+            let mut depths: Vec<f32> = Vec::with_capacity(draws.len());
+            let mut models: Vec<Mat4> = Vec::with_capacity(draws.len());
+            let mut bounds_min = Vec3::splat(f32::INFINITY);
+            let mut bounds_max = Vec3::splat(f32::NEG_INFINITY);
+            let mut last_key: Option<(u64, u64)> = None;
+            let mut last_mesh: Option<(ShaderKind, vk::DescriptorSet, u32, Vec3, f32)> = None;
+            for draw in draws {
+                let key = (draw.mesh, draw.material);
+                let (shader, descriptor, index_count, center, radius) = match last_key {
+                    Some(last) if last == key => last_mesh.expect("cached"),
+                    _ => {
+                        let Some(mesh) = self.meshes.get(&draw.mesh) else {
+                            continue;
+                        };
+                        let Some(material) = self
+                            .materials
+                            .get(&draw.material)
+                            .or_else(|| self.materials.get(&MATERIAL_DEFAULT))
+                        else {
+                            continue;
+                        };
+                        let cached = (
+                            material.shader,
+                            material.descriptor,
+                            mesh.index_count,
+                            mesh.center,
+                            mesh.radius,
+                        );
+                        last_key = Some(key);
+                        last_mesh = Some(cached);
+                        cached
+                    }
+                };
+                let m = &draw.model;
+                let world_center = Vec3::new(
+                    m.x_axis.x * center.x
+                        + m.y_axis.x * center.y
+                        + m.z_axis.x * center.z
+                        + m.w_axis.x,
+                    m.x_axis.y * center.x
+                        + m.y_axis.y * center.y
+                        + m.z_axis.y * center.z
+                        + m.w_axis.y,
+                    m.x_axis.z * center.x
+                        + m.y_axis.z * center.y
+                        + m.z_axis.z * center.z
+                        + m.w_axis.z,
+                );
+                let axis_sq = |a: &Vec4| a.x * a.x + a.y * a.y + a.z * a.z;
+                let scale_sq = axis_sq(&m.x_axis)
+                    .max(axis_sq(&m.y_axis))
+                    .max(axis_sq(&m.z_axis));
+                let world_radius = radius * scale_sq.sqrt();
+                bounds_min = bounds_min.min(world_center - Vec3::splat(world_radius));
+                bounds_max = bounds_max.max(world_center + Vec3::splat(world_radius));
+                let view_z = view.transform_point3(world_center).z;
+                let slot = match batch_index.get(&key) {
+                    Some(&slot) => slot,
+                    None => {
+                        new_batches.push(Batch {
+                            mesh: draw.mesh,
+                            shader,
+                            descriptor,
+                            index_count,
+                            start: models.len(),
+                            count: 0,
+                            center,
+                            radius,
+                        });
+                        batch_index.insert(key, new_batches.len() - 1);
+                        new_batches.len() - 1
+                    }
+                };
+                depths.push(view_z);
+                models.push(draw.model);
+                new_batches[slot].count += 1;
+            }
+            cpu_t_cull = cpu_t0.elapsed().as_secs_f64() * 1000.0;
+            let dir = Vec3::from_array(light_dir).normalize_or_zero();
+            let dir = if dir == Vec3::ZERO {
+                Vec3::new(0.0, -1.0, 0.0)
+            } else {
+                dir
+            };
+            let light_up = if dir.y.abs() > 0.95 { Vec3::Z } else { Vec3::Y };
+            let center = if new_batches.is_empty() {
+                Vec3::ZERO
+            } else {
+                (bounds_min + bounds_max) * 0.5
+            };
+            let light_view = look_at_mat4(center - dir * 90.0, center, light_up);
+            let light_proj = vulkan::orthographic(-40.0, 40.0, -40.0, 40.0, 1.0, 200.0);
+            light_view_proj = light_proj * light_view;
+
+            let mut order: Vec<u32> = (0..models.len() as u32).collect();
+            if models.len() > 1 {
+                for batch in &new_batches {
+                    let start = batch.start;
+                    let end = start + batch.count as usize;
+                    order[start..end].sort_unstable_by(|&a, &b| {
+                        depths[b as usize].total_cmp(&depths[a as usize])
                     });
-                    batch_index.insert(key, batches.len() - 1);
-                    batches.len() - 1
                 }
-            };
-            depths.push(view_z);
-            models.push(draw.model);
-            batches[slot].count += 1;
-        }
-
-        // Directional light shadow frustum: centered on the visible bounds with a fixed
-        // 80x80 m footprint (tight fits explode shadow-map fill for dense clusters).
-        let dir = Vec3::from_array(light_dir).normalize_or_zero();
-        let dir = if dir == Vec3::ZERO {
-            Vec3::new(0.0, -1.0, 0.0)
-        } else {
-            dir
-        };
-        let light_up = if dir.y.abs() > 0.95 { Vec3::Z } else { Vec3::Y };
-        let center = if batches.is_empty() {
-            Vec3::ZERO
-        } else {
-            (bounds_min + bounds_max) * 0.5
-        };
-        let light_view = look_at_mat4(center - dir * 90.0, center, light_up);
-        let light_proj = vulkan::orthographic(-40.0, 40.0, -40.0, 40.0, 1.0, 200.0);
-        let light_view_proj = light_proj * light_view;
-
-        // Order instances front-to-back within each batch (camera depth) so early-z rejects
-        // occluded fragments before shading. Sort a compact index array by depth instead of
-        // moving 64-byte matrices around.
-        let mut order: Vec<u32> = (0..models.len() as u32).collect();
-        if models.len() > 1 {
-            for batch in &batches {
-                let start = batch.start;
-                let end = start + batch.count as usize;
-                order[start..end]
-                    .sort_unstable_by(|&a, &b| depths[b as usize].total_cmp(&depths[a as usize]));
             }
+            let instances: Vec<Mat4> = order.iter().map(|&i| models[i as usize]).collect();
+            cpu_t_sort = cpu_t0.elapsed().as_secs_f64() * 1000.0;
+            upload = Some(instances);
+            self.instance_cache = Some(InstanceCache {
+                fingerprint: fp,
+                epoch: self.resource_epoch,
+                batches: new_batches.clone(),
+                light_view_proj,
+            });
+            batches = new_batches;
         }
-        let instances: Vec<Mat4> = order.iter().map(|&i| models[i as usize]).collect();
+
+        if !batches.is_empty()
+            && self
+                .ensure_cull_resources(vk, cmd, upload.as_deref(), &batches, !cached_hit)
+                .is_err()
+        {
+            return 0;
+        }
+        let cpu_t_upload = cpu_t0.elapsed().as_secs_f64() * 1000.0;
 
         let frame = FrameUniform {
             light_dir: [light_dir[0], light_dir[1], light_dir[2], 0.0],
@@ -973,33 +1697,35 @@ impl ScenePass {
         self.frame_buffer
             .write(&vk.device, bytemuck::bytes_of(&frame));
 
-        if !batches.is_empty() {
-            let needed = (instances.len() * std::mem::size_of::<Mat4>()) as u64;
-            if self.instance_cap < needed || self.instance_buffer.is_none() {
-                if let Some(old) = self.instance_buffer.take() {
-                    old.destroy(&vk.device);
-                }
-                let cap = (needed.max(4096)).next_power_of_two();
-                match vk.create_buffer(
-                    vk::BufferUsageFlags::VERTEX_BUFFER,
-                    vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-                    &vec![0u8; cap as usize],
-                ) {
-                    Ok(buffer) => {
-                        self.instance_buffer = Some(buffer);
-                        self.instance_cap = cap;
-                    }
-                    Err(_) => return 0,
-                }
-            }
-            if let Some(buffer) = &self.instance_buffer {
-                buffer.write(&vk.device, bytemuck::cast_slice(&instances));
-            }
-        }
+        // GPU timestamps: 0 start, 1 after cull compute, 2 after shadow, 3 after main, 4 after post.
+        let gpu_t = |cmd: vk::CommandBuffer, index: u32| unsafe {
+            vk.device.cmd_write_timestamp(
+                cmd,
+                vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                query_pool,
+                index,
+            );
+        };
+        gpu_t(cmd, 0);
 
-        let skip_shadow = std::env::var_os("FABR_SKIP_SHADOW").is_some();
-        let skip_main = std::env::var_os("FABR_SKIP_MAIN").is_some();
-        let skip_post = std::env::var_os("FABR_SKIP_POST").is_some();
+        // ---- GPU frustum culling (compute) + indirect draw commands ----
+        if !batches.is_empty() {
+            let light_planes = frustum_planes(&light_view_proj);
+            cmd_buffer_barrier(
+                vk,
+                cmd,
+                vk::PipelineStageFlags::VERTEX_INPUT | vk::PipelineStageFlags::DRAW_INDIRECT,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::AccessFlags::VERTEX_ATTRIBUTE_READ | vk::AccessFlags::INDIRECT_COMMAND_READ,
+                vk::AccessFlags::SHADER_WRITE,
+            );
+            self.dispatch_cull(vk, cmd, self.cull_set, &planes, &light_planes, &batches);
+        }
+        gpu_t(cmd, 1);
+        let visible_buffer = self.visible_buffer.as_ref().map(|b| b.buffer);
+        let indirect_buffer = self.indirect_buffer.as_ref().map(|b| b.buffer);
+        let visible_shadow_buffer = self.visible_shadow_buffer.as_ref().map(|b| b.buffer);
+        let indirect_shadow_buffer = self.indirect_shadow_buffer.as_ref().map(|b| b.buffer);
 
         // ---- Shadow depth pass ----
         if !batches.is_empty() && !skip_shadow {
@@ -1064,8 +1790,9 @@ impl ScenePass {
                     bytemuck::bytes_of(&light_push),
                 );
             }
-            if let Some(instance_buffer) = &self.instance_buffer {
-                for batch in &batches {
+            if let (Some(visible), Some(indirect)) = (visible_shadow_buffer, indirect_shadow_buffer)
+            {
+                for (bi, batch) in batches.iter().enumerate() {
                     let Some(mesh) = self.meshes.get(&batch.mesh) else {
                         continue;
                     };
@@ -1077,26 +1804,28 @@ impl ScenePass {
                             &[mesh.vertex_buffer.buffer],
                             &[0],
                         );
-                        vk.device.cmd_bind_vertex_buffers(
-                            cmd,
-                            1,
-                            &[instance_buffer.buffer],
-                            &[offset],
-                        );
+                        vk.device
+                            .cmd_bind_vertex_buffers(cmd, 1, &[visible], &[offset]);
                         vk.device.cmd_bind_index_buffer(
                             cmd,
                             mesh.index_buffer.buffer,
                             0,
                             vk::IndexType::UINT32,
                         );
-                        vk.device
-                            .cmd_draw_indexed(cmd, batch.index_count, batch.count, 0, 0, 0);
+                        vk.device.cmd_draw_indexed_indirect(
+                            cmd,
+                            indirect,
+                            (bi * std::mem::size_of::<vk::DrawIndexedIndirectCommand>()) as u64,
+                            1,
+                            std::mem::size_of::<vk::DrawIndexedIndirectCommand>() as u32,
+                        );
                     }
                 }
             }
             unsafe { vk.device.cmd_end_render_pass(cmd) };
             self.shadow_layout = vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL;
         }
+        gpu_t(cmd, 2);
 
         // ---- HDR scene pass ----
         let push = ScenePush {
@@ -1132,7 +1861,6 @@ impl ScenePass {
                 vk::ImageAspectFlags::DEPTH,
             );
             target.depth_layout = vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL;
-
             let clear_values = [
                 vk::ClearValue {
                     color: vk::ClearColorValue {
@@ -1179,58 +1907,67 @@ impl ScenePass {
                     bytemuck::bytes_of(&push),
                 );
             }
-            let instance_buffer = self.instance_buffer.as_ref();
             let mut bound_shader: Option<ShaderKind> = None;
-            for batch in batches.iter().filter(|_| !skip_main) {
-                let Some(mesh) = self.meshes.get(&batch.mesh) else {
-                    continue;
-                };
-                if bound_shader != Some(batch.shader) {
-                    let pipeline = match batch.shader {
-                        ShaderKind::Pbr => self.pbr_pipeline,
-                        ShaderKind::Unlit => self.unlit_pipeline,
-                        ShaderKind::Sprite => self.sprite_pipeline,
+            if !skip_main && let (Some(visible), Some(indirect)) = (visible_buffer, indirect_buffer)
+            {
+                for (bi, batch) in batches.iter().enumerate() {
+                    let Some(mesh) = self.meshes.get(&batch.mesh) else {
+                        continue;
                     };
-                    unsafe {
-                        vk.device
-                            .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                    if bound_shader != Some(batch.shader) {
+                        let pipeline = match batch.shader {
+                            ShaderKind::Pbr => self.pbr_pipeline,
+                            ShaderKind::Unlit => self.unlit_pipeline,
+                            ShaderKind::Sprite => self.sprite_pipeline,
+                        };
+                        unsafe {
+                            vk.device.cmd_bind_pipeline(
+                                cmd,
+                                vk::PipelineBindPoint::GRAPHICS,
+                                pipeline,
+                            );
+                        }
+                        bound_shader = Some(batch.shader);
                     }
-                    bound_shader = Some(batch.shader);
-                }
-                let sets = [batch.descriptor, self.frame_set];
-                let offset = (batch.start * std::mem::size_of::<Mat4>()) as u64;
-                unsafe {
-                    vk.device
-                        .cmd_bind_vertex_buffers(cmd, 0, &[mesh.vertex_buffer.buffer], &[0]);
-                    if let Some(instance_buffer) = instance_buffer {
+                    let sets = [batch.descriptor, self.frame_set];
+                    let offset = (batch.start * std::mem::size_of::<Mat4>()) as u64;
+                    unsafe {
                         vk.device.cmd_bind_vertex_buffers(
                             cmd,
+                            0,
+                            &[mesh.vertex_buffer.buffer],
+                            &[0],
+                        );
+                        vk.device
+                            .cmd_bind_vertex_buffers(cmd, 1, &[visible], &[offset]);
+                        vk.device.cmd_bind_index_buffer(
+                            cmd,
+                            mesh.index_buffer.buffer,
+                            0,
+                            vk::IndexType::UINT32,
+                        );
+                        vk.device.cmd_bind_descriptor_sets(
+                            cmd,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            self.pipeline_layout,
+                            0,
+                            &sets,
+                            &[],
+                        );
+                        vk.device.cmd_draw_indexed_indirect(
+                            cmd,
+                            indirect,
+                            (bi * std::mem::size_of::<vk::DrawIndexedIndirectCommand>()) as u64,
                             1,
-                            &[instance_buffer.buffer],
-                            &[offset],
+                            std::mem::size_of::<vk::DrawIndexedIndirectCommand>() as u32,
                         );
                     }
-                    vk.device.cmd_bind_index_buffer(
-                        cmd,
-                        mesh.index_buffer.buffer,
-                        0,
-                        vk::IndexType::UINT32,
-                    );
-                    vk.device.cmd_bind_descriptor_sets(
-                        cmd,
-                        vk::PipelineBindPoint::GRAPHICS,
-                        self.pipeline_layout,
-                        0,
-                        &sets,
-                        &[],
-                    );
-                    vk.device
-                        .cmd_draw_indexed(cmd, batch.index_count, batch.count, 0, 0, 0);
                 }
             }
             unsafe { vk.device.cmd_end_render_pass(cmd) };
             target.color_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
         }
+        gpu_t(cmd, 3);
 
         // ---- Post pass (ACES tonemap + gamma): offscreen output or direct swapchain ----
         {
@@ -1316,9 +2053,60 @@ impl ScenePass {
                 vk.device.cmd_end_render_pass(cmd);
             }
         }
+        gpu_t(cmd, 4);
+        let cpu_t_end = cpu_t0.elapsed().as_secs_f64() * 1000.0;
+        self.cpu_stats[0] += cpu_t_cull;
+        self.cpu_stats[1] += cpu_t_sort - cpu_t_cull;
+        self.cpu_stats[2] += cpu_t_upload - cpu_t_sort;
+        self.cpu_stats[3] += cpu_t_end - cpu_t_upload;
+        self.cpu_samples += 1;
 
         batches.len()
     }
+}
+
+fn cmd_buffer_barrier(
+    vk: &VkCore,
+    cmd: vk::CommandBuffer,
+    src_stage: vk::PipelineStageFlags,
+    dst_stage: vk::PipelineStageFlags,
+    src_access: vk::AccessFlags,
+    dst_access: vk::AccessFlags,
+) {
+    let barrier = vk::MemoryBarrier::default()
+        .src_access_mask(src_access)
+        .dst_access_mask(dst_access);
+    unsafe {
+        vk.device.cmd_pipeline_barrier(
+            cmd,
+            src_stage,
+            dst_stage,
+            vk::DependencyFlags::empty(),
+            &[barrier],
+            &[],
+            &[],
+        );
+    }
+}
+
+fn create_compute_pipeline(
+    device: &ash::Device,
+    layout: vk::PipelineLayout,
+    spv: &[u8],
+) -> Result<vk::Pipeline, String> {
+    let module = shader_module(device, spv)?;
+    let stage = vk::PipelineShaderStageCreateInfo::default()
+        .stage(vk::ShaderStageFlags::COMPUTE)
+        .module(module)
+        .name(c"main");
+    let info = vk::ComputePipelineCreateInfo::default()
+        .stage(stage)
+        .layout(layout);
+    let pipeline =
+        unsafe { device.create_compute_pipelines(vk::PipelineCache::null(), &[info], None) }
+            .map_err(|(_, e)| format!("compute pipeline: {e}"))?[0];
+    unsafe { device.destroy_shader_module(module, None) };
+    Ok(pipeline)
 }
 
 fn normalize_plane(p: Vec4) -> Vec4 {
@@ -1327,6 +2115,13 @@ fn normalize_plane(p: Vec4) -> Vec4 {
 }
 
 /// Six inward-pointing frustum planes from a Vulkan clip matrix (NDC z 0..1).
+#[cfg(test)]
+fn sphere_in_frustum(planes: &[Vec4; 6], center: Vec3, radius: f32) -> bool {
+    planes
+        .iter()
+        .all(|p| p.x * center.x + p.y * center.y + p.z * center.z + p.w >= -radius)
+}
+
 fn frustum_planes(view_proj: &Mat4) -> [Vec4; 6] {
     let row = |i: usize| {
         Vec4::new(
@@ -1345,12 +2140,6 @@ fn frustum_planes(view_proj: &Mat4) -> [Vec4; 6] {
         normalize_plane(r2),
         normalize_plane(r3 - r2),
     ]
-}
-
-fn sphere_in_frustum(planes: &[Vec4; 6], center: Vec3, radius: f32) -> bool {
-    planes
-        .iter()
-        .all(|p| p.x * center.x + p.y * center.y + p.z * center.z + p.w >= -radius)
 }
 
 fn descriptor_layout(
