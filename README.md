@@ -17,6 +17,23 @@ Requires Rust 1.96 or newer and a Vulkan or DX12 capable GPU.
 
 ## Status
 
+Milestone 6: game export — cook a scene into a package and build a player with only the script
+runtimes the game uses.
+
+- `fabr_build`: scans a scene for referenced models, textures, audio clips and scripts,
+  copies them with their relative paths, writes `game.fabr` (name, scene, files, runtimes),
+  builds/copies `fabr_player` with `--no-default-features --features <used runtimes>`
+  (`fabr_build <scene> <out_dir> [--no-player]`)
+- `fabr_player`: standalone runtime (no editor crates): window + Vulkan renderer, loads
+  `game.fabr` next to the executable (or `--package`), runs scripts on the fixed-timestep
+  engine, renders the runtime world full-window, optional audio output, headless capture via
+  `FABR_PLAYER_SHOT` / `FABR_PLAYER_SHOT_FRAME`, `FABR_PLAYER_FRAMES`
+- `fabr_script` features: `lua` (mlua) and `rust` (cdylib host) are optional; C# needs no
+  engine-side runtime (hostfxr/.NET is external). A scene without Lua scripts produces a
+  player with Lua compiled out.
+- sample scenes: `scenes/demo.ember` (physics cube + Lua spin + audio clip),
+  `scenes/plain.ember` (no scripts)
+
 Milestone 5: own physics and audio.
 
 - `fabr_physics`: AABB box/sphere colliders, ray-AABB/ray-sphere (`Physics.Raycast`),
@@ -74,6 +91,8 @@ Milestone 3: model import, materials and default shaders.
 - `crates/fabr_core` — generational handles, object slab.
 - `crates/fabr_physics` — AABB/sphere colliders, raycasts, rigidbody step, triggers.
 - `crates/fabr_audio` — WAV decode, software mixer, cpal output.
+- `crates/fabr_build` — cook + package + player build CLI.
+- `crates/fabr_player` — exported game runtime binary.
 - `crates/fabr_asset` — mesh data, primitives, glTF/PNG import, materials.
 - `crates/fabr_script` — shared script op table, Lua host, Rust plugin ABI + loader.
 - `crates/fabr_spin` — sample Rust gameplay plugin (cdylib).

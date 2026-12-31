@@ -743,6 +743,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fabr_build"
+version = "0.1.0-dev"
+dependencies = [
+ "fabr_scene",
+ "ron",
+ "serde",
+]
+
+[[package]]
 name = "fabr_core"
 version = "0.1.0-dev"
 
@@ -779,6 +788,26 @@ dependencies = [
  "fabr_math",
  "fabr_scene",
  "fabr_world",
+]
+
+[[package]]
+name = "fabr_player"
+version = "0.1.0-dev"
+dependencies = [
+ "egui",
+ "egui-winit",
+ "fabr_asset",
+ "fabr_audio",
+ "fabr_core",
+ "fabr_math",
+ "fabr_render",
+ "fabr_scene",
+ "fabr_script",
+ "fabr_world",
+ "png",
+ "ron",
+ "serde",
+ "winit",
 ]
 
 [[package]]

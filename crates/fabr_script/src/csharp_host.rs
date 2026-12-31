@@ -10,9 +10,9 @@ use std::time::SystemTime;
 
 use libloading::Library;
 
+use crate::host_bridge::{HostData, make_host};
 use crate::plugin::FabrHost;
 use crate::runtime::Runtime;
-use crate::rust_host::{HostData, make_host};
 
 static NEXT_BUILD: AtomicU64 = AtomicU64::new(1);
 

@@ -9,15 +9,23 @@ use fabr_scene::{Scene, ScriptComponent};
 use fabr_world::World;
 
 use crate::csharp_host::CsPlugin;
+#[cfg(feature = "lua")]
 use crate::lua::LuaBehaviour;
 use crate::runtime::{Op, Runtime};
+#[cfg(feature = "rust")]
 use crate::rust_host::RustPlugin;
 use crate::value::Value;
 
 enum Host {
+    #[cfg(feature = "lua")]
     Lua(LuaBehaviour),
-    Rust { id: u64 },
-    Cs { id: i64 },
+    #[cfg(feature = "rust")]
+    Rust {
+        id: u64,
+    },
+    Cs {
+        id: i64,
+    },
 }
 
 struct Instance {
@@ -31,6 +39,7 @@ struct Instance {
 pub struct ScriptEngine {
     runtime: Runtime,
     instances: Vec<Instance>,
+    #[cfg(feature = "rust")]
     plugins: HashMap<PathBuf, RustPlugin>,
     cs_plugins: HashMap<PathBuf, CsPlugin>,
     physics: PhysicsWorld,
@@ -50,6 +59,7 @@ impl ScriptEngine {
         let (world, map) = World::from_scene(scene);
         let runtime = Runtime::new(world);
         let mut instances = Vec::new();
+        #[cfg(feature = "rust")]
         let mut plugins: HashMap<PathBuf, RustPlugin> = HashMap::new();
         let mut cs_plugins: HashMap<PathBuf, CsPlugin> = HashMap::new();
         let mut errors = Vec::new();
@@ -66,24 +76,40 @@ impl ScriptEngine {
             let object = handle.bits();
             let path = PathBuf::from(&script.script);
             let host = match path.extension().and_then(|e| e.to_str()) {
-                Some("lua") => LuaBehaviour::load(&runtime, object, &path)
-                    .map(Host::Lua)
-                    .map_err(|e| e.to_string()),
+                Some("lua") => {
+                    #[cfg(feature = "lua")]
+                    {
+                        LuaBehaviour::load(&runtime, object, &path)
+                            .map(Host::Lua)
+                            .map_err(|e| e.to_string())
+                    }
+                    #[cfg(not(feature = "lua"))]
+                    {
+                        Err("Lua runtime not included in this build".to_owned())
+                    }
+                }
                 Some(_) if is_plugin_extension(&path) => {
-                    if !plugins.contains_key(&path) {
-                        match RustPlugin::load(&path) {
-                            Ok(plugin) => {
-                                plugins.insert(path.clone(), plugin);
-                            }
-                            Err(err) => {
-                                errors.push(format!("{}: {err}", obj.name));
-                                continue;
+                    #[cfg(feature = "rust")]
+                    {
+                        if !plugins.contains_key(&path) {
+                            match RustPlugin::load(&path) {
+                                Ok(plugin) => {
+                                    plugins.insert(path.clone(), plugin);
+                                }
+                                Err(err) => {
+                                    errors.push(format!("{}: {err}", obj.name));
+                                    continue;
+                                }
                             }
                         }
+                        let plugin = plugins.get(&path).expect("just inserted");
+                        let id = plugin.create(&runtime, object);
+                        Ok(Host::Rust { id })
                     }
-                    let plugin = plugins.get(&path).expect("just inserted");
-                    let id = plugin.create(&runtime, object);
-                    Ok(Host::Rust { id })
+                    #[cfg(not(feature = "rust"))]
+                    {
+                        Err("Rust gameplay runtime not included in this build".to_owned())
+                    }
                 }
                 Some("cs") => {
                     if !cs_plugins.contains_key(&path) {
@@ -121,6 +147,7 @@ impl ScriptEngine {
         let mut engine = Self {
             runtime,
             instances,
+            #[cfg(feature = "rust")]
             plugins,
             cs_plugins,
             physics: PhysicsWorld::new(),
@@ -155,8 +182,10 @@ impl ScriptEngine {
     fn start_all(&mut self) {
         let runtime = self.runtime.clone();
         for instance in &mut self.instances {
-            let result = match &instance.host {
+            let result: Result<(), String> = match &instance.host {
+                #[cfg(feature = "lua")]
                 Host::Lua(lua) => lua.start(),
+                #[cfg(feature = "rust")]
                 Host::Rust { id } => {
                     if let Some(plugin) = self.plugins.get(&instance.path) {
                         plugin.start(&runtime, *id, instance.object);
@@ -178,6 +207,7 @@ impl ScriptEngine {
         }
     }
 
+    #[cfg(feature = "rust")]
     fn reload_plugin(&mut self, path: &PathBuf) {
         let Some(old) = self.plugins.remove(path) else {
             return;
@@ -209,6 +239,7 @@ impl ScriptEngine {
         self.plugins.insert(path.clone(), new_plugin);
     }
 
+    #[allow(irrefutable_let_patterns)]
     fn reload_cs_plugin(&mut self, path: &PathBuf) {
         let Some(old) = self.cs_plugins.remove(path) else {
             return;
@@ -249,11 +280,14 @@ impl ScriptEngine {
         }
     }
 
+    #[allow(irrefutable_let_patterns)]
     fn run_fixed_update(&mut self, fixed_dt: f32) {
         let runtime = self.runtime.clone();
         for index in 0..self.instances.len() {
-            let result = match &self.instances[index].host {
+            let result: Result<(), String> = match &self.instances[index].host {
+                #[cfg(feature = "lua")]
                 Host::Lua(lua) => lua.fixed_update(&runtime),
+                #[cfg(feature = "rust")]
                 Host::Rust { id } => {
                     if let Some(plugin) = self.plugins.get(&self.instances[index].path) {
                         plugin.fixed_update(&runtime, *id, self.instances[index].object, fixed_dt);
@@ -273,6 +307,7 @@ impl ScriptEngine {
         }
     }
 
+    #[allow(irrefutable_let_patterns)]
     fn dispatch_triggers(&mut self, events: &[TriggerEvent]) {
         let runtime = self.runtime.clone();
         for event in events {
@@ -287,8 +322,10 @@ impl ScriptEngine {
                 } else {
                     continue;
                 };
-                let result = match &self.instances[index].host {
+                let result: Result<(), String> = match &self.instances[index].host {
+                    #[cfg(feature = "lua")]
                     Host::Lua(lua) => lua.trigger(other_side, entered),
+                    #[cfg(feature = "rust")]
                     Host::Rust { id } => {
                         if let Some(plugin) = self.plugins.get(&self.instances[index].path) {
                             plugin.trigger(
@@ -322,14 +359,17 @@ impl ScriptEngine {
     }
 
     fn run_update_hooks(&mut self, dt: f32) {
-        let stale_plugins: Vec<PathBuf> = self
-            .plugins
-            .iter()
-            .filter(|(_, plugin)| plugin.changed())
-            .map(|(path, _)| path.clone())
-            .collect();
-        for path in stale_plugins {
-            self.reload_plugin(&path);
+        #[cfg(feature = "rust")]
+        {
+            let stale_plugins: Vec<PathBuf> = self
+                .plugins
+                .iter()
+                .filter(|(_, plugin)| plugin.changed())
+                .map(|(path, _)| path.clone())
+                .collect();
+            for path in stale_plugins {
+                self.reload_plugin(&path);
+            }
         }
         let stale_cs: Vec<PathBuf> = self
             .cs_plugins
@@ -343,21 +383,27 @@ impl ScriptEngine {
 
         let runtime = self.runtime.clone();
         for index in 0..self.instances.len() {
+            #[cfg(feature = "lua")]
             if let Host::Lua(lua) = &self.instances[index].host
                 && lua.changed()
             {
                 let object = self.instances[index].object;
-                let reloaded = match &mut self.instances[index].host {
+                let reloaded: Result<(), String> = match &mut self.instances[index].host {
+                    #[cfg(feature = "lua")]
                     Host::Lua(lua) => lua.reload(&runtime, object),
-                    Host::Rust { .. } | Host::Cs { .. } => Ok(()),
+                    #[cfg(feature = "rust")]
+                    Host::Rust { .. } => Ok(()),
+                    Host::Cs { .. } => Ok(()),
                 };
                 if let Err(err) = reloaded {
                     self.record_error(index, err);
                     continue;
                 }
             }
-            let result = match &self.instances[index].host {
+            let result: Result<(), String> = match &self.instances[index].host {
+                #[cfg(feature = "lua")]
                 Host::Lua(lua) => lua.update(&runtime),
+                #[cfg(feature = "rust")]
                 Host::Rust { id } => {
                     if let Some(plugin) = self.plugins.get(&self.instances[index].path) {
                         plugin.update(&runtime, *id, self.instances[index].object, dt);

@@ -1,0 +1,395 @@
+//! Fabr game export: cooks a scene, its referenced assets and scripts into a package
+//! directory with a manifest the player binary reads.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use fabr_scene::{AudioSource, Component, MeshRenderer, MeshSource, Scene, ScriptComponent};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Runtime {
+    Lua,
+    Rust,
+    Cs,
+}
+
+impl Runtime {
+    pub fn name(self) -> &'static str {
+        match self {
+            Runtime::Lua => "lua",
+            Runtime::Rust => "rust",
+            Runtime::Cs => "cs",
+        }
+    }
+
+    pub fn cargo_feature(self) -> Option<&'static str> {
+        match self {
+            Runtime::Lua => Some("lua"),
+            Runtime::Rust => Some("rust"),
+            Runtime::Cs => None,
+        }
+    }
+
+    pub fn from_script_path(path: &str) -> Option<Runtime> {
+        match Path::new(path).extension().and_then(|e| e.to_str()) {
+            Some("lua") => Some(Runtime::Lua),
+            Some("so") | Some("dylib") | Some("dll") => Some(Runtime::Rust),
+            Some("cs") => Some(Runtime::Cs),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PackageManifest {
+    pub name: String,
+    pub scene: String,
+    pub files: Vec<String>,
+    pub runtimes: Vec<String>,
+}
+
+impl PackageManifest {
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let config = ron::ser::PrettyConfig::default();
+        let text = ron::ser::to_string_pretty(self, config)
+            .map_err(|e| format!("serialize manifest: {e}"))?;
+        std::fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display()))
+    }
+
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text =
+            std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        ron::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CookedFile {
+    pub path: String,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CookReport {
+    pub scene: String,
+    pub files: Vec<CookedFile>,
+    pub runtimes: Vec<Runtime>,
+    pub total_bytes: u64,
+}
+
+fn push_unique(out: &mut Vec<String>, path: &str) {
+    if !out.iter().any(|p| p == path) {
+        out.push(path.to_owned());
+    }
+}
+
+/// Every external file a scene references: models, textures, audio clips and scripts.
+pub fn collect_references(scene: &Scene) -> Vec<String> {
+    let mut refs = Vec::new();
+    for object in &scene.objects {
+        for component in &object.components {
+            match component {
+                Component::MeshRenderer(MeshRenderer { mesh, material }) => {
+                    if let MeshSource::Asset(path) = mesh {
+                        push_unique(&mut refs, path);
+                    }
+                    if let Some(texture) = &material.texture
+                        && !texture.trim().is_empty()
+                    {
+                        push_unique(&mut refs, texture);
+                    }
+                }
+                Component::AudioSource(AudioSource {
+                    clip: Some(clip), ..
+                }) if !clip.trim().is_empty() => {
+                    push_unique(&mut refs, clip);
+                }
+                Component::Script(ScriptComponent { script }) if !script.trim().is_empty() => {
+                    push_unique(&mut refs, script);
+                }
+                _ => {}
+            }
+        }
+    }
+    refs
+}
+
+/// Script runtimes needed by a scene (a game only ships the runtimes it uses).
+pub fn required_runtimes(scene: &Scene) -> Vec<Runtime> {
+    let mut set = BTreeSet::new();
+    for object in &scene.objects {
+        if let Some(script) = object.get::<ScriptComponent>()
+            && let Some(runtime) = Runtime::from_script_path(&script.script)
+        {
+            set.insert(runtime);
+        }
+    }
+    set.into_iter().collect()
+}
+
+fn copy_into(source_root: &Path, out_dir: &Path, relative: &str) -> Result<u64, String> {
+    let rel = Path::new(relative);
+    if rel.is_absolute()
+        || rel
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!(
+            "asset path must stay inside the project: {relative}"
+        ));
+    }
+    let source = source_root.join(rel);
+    let bytes = std::fs::read(&source).map_err(|e| format!("read {}: {e}", source.display()))?;
+    let dest = out_dir.join(rel);
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    std::fs::write(&dest, &bytes).map_err(|e| format!("write {}: {e}", dest.display()))?;
+    Ok(bytes.len() as u64)
+}
+
+/// Cooks `scene_path` (resolved against `source_root`) into `out_dir`: the scene, every
+/// referenced asset/script with its relative path, and `game.fabr`.
+pub fn cook(source_root: &Path, scene_path: &Path, out_dir: &Path) -> Result<CookReport, String> {
+    let scene = Scene::load(scene_path)?;
+    let scene_name = scene_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("invalid scene path {}", scene_path.display()))?;
+    let scene_rel = format!("scenes/{scene_name}");
+
+    if out_dir.exists() {
+        std::fs::remove_dir_all(out_dir)
+            .map_err(|e| format!("clean {}: {e}", out_dir.display()))?;
+    }
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
+
+    let mut files = Vec::new();
+    let scene_dest = out_dir.join(&scene_rel);
+    if let Some(parent) = scene_dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    let scene_bytes =
+        std::fs::read(scene_path).map_err(|e| format!("read {}: {e}", scene_path.display()))?;
+    std::fs::write(&scene_dest, &scene_bytes)
+        .map_err(|e| format!("write {}: {e}", scene_dest.display()))?;
+    files.push(CookedFile {
+        path: scene_rel.clone(),
+        bytes: scene_bytes.len() as u64,
+    });
+
+    for reference in collect_references(&scene) {
+        let bytes = copy_into(source_root, out_dir, &reference)?;
+        files.push(CookedFile {
+            path: reference,
+            bytes,
+        });
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+
+    let runtimes = required_runtimes(&scene);
+    let manifest = PackageManifest {
+        name: scene.name.clone(),
+        scene: scene_rel.clone(),
+        files: files.iter().map(|f| f.path.clone()).collect(),
+        runtimes: runtimes.iter().map(|r| r.name().to_owned()).collect(),
+    };
+    manifest.save(&out_dir.join("game.fabr"))?;
+
+    let total_bytes = files.iter().map(|f| f.bytes).sum();
+    Ok(CookReport {
+        scene: scene_rel,
+        files,
+        runtimes,
+        total_bytes,
+    })
+}
+
+/// Cargo features needed to build a player that ships only the scene's script runtimes.
+pub fn player_features(runtimes: &[Runtime]) -> Vec<&'static str> {
+    runtimes.iter().filter_map(|r| r.cargo_feature()).collect()
+}
+
+pub fn player_binary_name() -> String {
+    format!("fabr_player{}", std::env::consts::EXE_SUFFIX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fabr_scene::{
+        AudioSource, BoxCollider, Light, Material, MeshKind, MeshRenderer, MeshSource, Rigidbody,
+    };
+    use std::path::PathBuf;
+
+    fn sample_scene(root: &Path) -> PathBuf {
+        let mut scene = Scene::new("demo");
+        let cube = scene.create_object("Cube", None);
+        {
+            let obj = scene.object_mut(cube).unwrap();
+            obj.add_component(Component::MeshRenderer(MeshRenderer {
+                mesh: MeshSource::Primitive(MeshKind::Cube),
+                material: Material {
+                    texture: Some("assets/textures/checker.png".into()),
+                    ..Material::default()
+                },
+            }));
+            obj.add_component(Component::AudioSource(AudioSource {
+                clip: Some("assets/audio/tone.wav".into()),
+                ..AudioSource::default()
+            }));
+            obj.add_component(Component::Script(ScriptComponent {
+                script: "assets/scripts/spin.lua".into(),
+            }));
+            obj.add_component(Component::Rigidbody(Rigidbody::default()));
+            obj.add_component(Component::BoxCollider(BoxCollider::default()));
+        }
+        let model = scene.create_object("Crate", None);
+        scene
+            .object_mut(model)
+            .unwrap()
+            .add_component(Component::MeshRenderer(MeshRenderer {
+                mesh: MeshSource::Asset("assets/models/crate.glb".into()),
+                material: Material::default(),
+            }));
+        let light = scene.create_object("Light", None);
+        scene
+            .object_mut(light)
+            .unwrap()
+            .add_component(Component::Light(Light::default()));
+
+        let scenes_dir = root.join("scenes");
+        std::fs::create_dir_all(&scenes_dir).unwrap();
+        let path = scenes_dir.join("demo.ember");
+        scene.save(&path).unwrap();
+        path
+    }
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("fabr-build-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn collects_scene_references_and_runtimes() {
+        let root = temp_root("refs");
+        let scene_path = sample_scene(&root);
+        let scene = Scene::load(&scene_path).unwrap();
+        let refs = collect_references(&scene);
+        assert_eq!(
+            refs,
+            vec![
+                "assets/textures/checker.png",
+                "assets/audio/tone.wav",
+                "assets/scripts/spin.lua",
+                "assets/models/crate.glb",
+            ]
+        );
+        assert_eq!(required_runtimes(&scene), vec![Runtime::Lua]);
+        assert_eq!(player_features(&[Runtime::Lua]), vec!["lua"]);
+        assert_eq!(player_features(&[Runtime::Rust, Runtime::Cs]), vec!["rust"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cooks_scene_assets_and_manifest() {
+        let root = temp_root("cook");
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for file in [
+            "assets/textures/checker.png",
+            "assets/audio/tone.wav",
+            "assets/scripts/spin.lua",
+            "assets/models/crate.glb",
+        ] {
+            let dest = root.join(file);
+            std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            std::fs::copy(repo.join(file), dest).unwrap();
+        }
+        let scene_path = sample_scene(&root);
+        let out = temp_root("cook-out");
+        std::fs::write(out.join("stale.txt"), b"old").unwrap();
+
+        let report = cook(&root, &scene_path, &out).unwrap();
+        assert_eq!(report.scene, "scenes/demo.ember");
+        assert_eq!(report.runtimes, vec![Runtime::Lua]);
+        let paths: Vec<&str> = report.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "assets/audio/tone.wav",
+                "assets/models/crate.glb",
+                "assets/scripts/spin.lua",
+                "assets/textures/checker.png",
+                "scenes/demo.ember",
+            ]
+        );
+        for file in &report.files {
+            assert!(out.join(&file.path).is_file(), "cooked {}", file.path);
+            assert_eq!(
+                std::fs::metadata(out.join(&file.path)).unwrap().len(),
+                file.bytes
+            );
+        }
+        assert!(
+            !out.join("stale.txt").exists(),
+            "cook starts from a clean directory"
+        );
+        let manifest = PackageManifest::load(&out.join("game.fabr")).unwrap();
+        assert_eq!(manifest.name, "demo");
+        assert_eq!(manifest.scene, "scenes/demo.ember");
+        assert_eq!(manifest.runtimes, vec!["lua".to_owned()]);
+        assert_eq!(manifest.files.len(), report.files.len());
+        assert_eq!(
+            report.total_bytes,
+            report.files.iter().map(|f| f.bytes).sum::<u64>()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn missing_reference_is_an_error() {
+        let root = temp_root("missing");
+        let mut scene = Scene::new("broken");
+        let obj = scene.create_object("Cube", None);
+        scene
+            .object_mut(obj)
+            .unwrap()
+            .add_component(Component::Script(ScriptComponent {
+                script: "assets/scripts/nope.lua".into(),
+            }));
+        let scene_path = root.join("broken.ember");
+        scene.save(&scene_path).unwrap();
+        let out = temp_root("missing-out");
+        let err = cook(&root, &scene_path, &out).unwrap_err();
+        assert!(err.contains("nope.lua"), "{err}");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn rejects_paths_escaping_the_project() {
+        let root = temp_root("escape");
+        let out = temp_root("escape-out");
+        let err = copy_into(&root, &out, "../outside.lua").unwrap_err();
+        assert!(err.contains("inside the project"), "{err}");
+        let err = copy_into(&root, &out, "/etc/hosts").unwrap_err();
+        assert!(err.contains("inside the project"), "{err}");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn scene_without_scripts_needs_no_runtime_features() {
+        let mut scene = Scene::new("plain");
+        let cube = scene.create_object("Cube", None);
+        scene
+            .object_mut(cube)
+            .unwrap()
+            .add_component(Component::MeshRenderer(MeshRenderer::default()));
+        assert!(required_runtimes(&scene).is_empty());
+        assert!(player_features(&[]).is_empty());
+    }
+}

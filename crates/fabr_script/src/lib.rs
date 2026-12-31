@@ -2,9 +2,12 @@
 
 pub mod csharp_host;
 pub mod engine;
+pub(crate) mod host_bridge;
+#[cfg(feature = "lua")]
 pub mod lua;
 pub mod plugin;
 pub mod runtime;
+#[cfg(feature = "rust")]
 pub mod rust_host;
 pub mod value;
 

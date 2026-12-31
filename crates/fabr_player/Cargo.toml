@@ -1,0 +1,30 @@
+[package]
+name = "fabr_player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["lua", "rust"]
+lua = ["fabr_script/lua"]
+rust = ["fabr_script/rust"]
+
+[dependencies]
+egui = "0.38"
+egui-winit = { version = "0.38", default-features = false, features = ["x11", "wayland", "bytemuck"] }
+fabr_asset = { path = "../fabr_asset" }
+fabr_audio = { path = "../fabr_audio" }
+fabr_core = { path = "../fabr_core" }
+fabr_math = { path = "../fabr_math" }
+fabr_render = { path = "../fabr_render" }
+fabr_scene = { path = "../fabr_scene" }
+fabr_script = { path = "../fabr_script", default-features = false }
+fabr_world = { path = "../fabr_world" }
+png = "0.18"
+ron = "0.10"
+serde = { version = "1", features = ["derive"] }
+winit = "0.30"
+
+[lints]
+workspace = true
