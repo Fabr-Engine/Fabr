@@ -103,6 +103,7 @@ impl<T: Clone + Send + Sync + 'static> Column for ColumnVec<T> {
 pub struct World {
     objects: Slab<WorldObject>,
     columns: HashMap<TypeId, Box<dyn Column>>,
+    revision: u64,
 }
 
 impl Clone for World {
@@ -114,6 +115,7 @@ impl Clone for World {
                 .iter()
                 .map(|(id, col)| (*id, col.clone_box()))
                 .collect(),
+            revision: self.revision,
         }
     }
 }
@@ -129,6 +131,7 @@ impl World {
         let mut world = Self {
             objects: Slab::new(),
             columns: HashMap::new(),
+            revision: 0,
         };
         world.ensure_column::<Transform>();
         world
@@ -160,6 +163,12 @@ impl World {
     /// True when any object carries a component of type `T`.
     pub fn has_column<T: Component>(&self) -> bool {
         self.columns.contains_key(&TypeId::of::<T>())
+    }
+
+    /// Bumped whenever the object/component structure changes (create, destroy, add/remove
+    /// component), so renderers can cache derived lists and rebuild when it moves.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn is_empty(&self) -> bool {
@@ -198,6 +207,7 @@ impl World {
         if let Some(col) = self.column_mut::<Transform>() {
             col.rows[index] = Some(Transform::default());
         }
+        self.revision = self.revision.wrapping_add(1);
         handle
     }
 
@@ -219,7 +229,11 @@ impl World {
         for col in self.columns.values_mut() {
             col.clear_row(index);
         }
-        self.objects.remove(handle).is_some()
+        let removed = self.objects.remove(handle).is_some();
+        if removed {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        removed
     }
 
     pub fn add_component<T: Component>(&mut self, handle: Handle<WorldObject>, value: T) -> bool {
@@ -233,6 +247,7 @@ impl World {
         }
         if let Some(col) = self.column_mut::<T>() {
             col.rows[index] = Some(value);
+            self.revision = self.revision.wrapping_add(1);
             true
         } else {
             false
@@ -242,7 +257,11 @@ impl World {
     pub fn remove_component<T: Component>(&mut self, handle: Handle<WorldObject>) -> Option<T> {
         let index = handle.index() as usize;
         let col = self.column_mut::<T>()?;
-        col.rows.get_mut(index)?.take()
+        let removed = col.rows.get_mut(index)?.take();
+        if removed.is_some() {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        removed
     }
 
     pub fn get<T: Component>(&self, handle: Handle<WorldObject>) -> Option<&T> {
@@ -264,6 +283,16 @@ impl World {
     }
 
     pub fn world_matrix(&self, handle: Handle<WorldObject>) -> Mat4 {
+        if self
+            .objects
+            .get(handle)
+            .is_some_and(|obj| obj.parent.is_none())
+        {
+            return self
+                .get::<Transform>(handle)
+                .map(Transform::local_matrix)
+                .unwrap_or(Mat4::IDENTITY);
+        }
         let mut chain = Vec::new();
         let mut cursor = Some(handle);
         while let Some(current) = cursor {
@@ -459,6 +488,7 @@ impl World {
             .iter()
             .map(|(id, col)| (*id, col.clone_box()))
             .collect();
+        self.revision = snapshot.revision;
     }
 }
 
@@ -601,6 +631,25 @@ mod tests {
         let clone = world.instantiate(child).unwrap();
         assert_eq!(world.object(clone).unwrap().parent, Some(parent));
         assert_eq!(world.len(), 3);
+    }
+
+    #[test]
+    fn revision_bumps_on_structure_changes_only() {
+        let mut world = World::new();
+        let start = world.revision();
+        let obj = world.create_object("A", None);
+        let after_create = world.revision();
+        assert!(after_create > start);
+        world.get_mut::<Transform>(obj).unwrap().position = Vec3::new(1.0, 0.0, 0.0);
+        assert_eq!(world.revision(), after_create, "moving does not bump");
+        world.add_component(obj, MeshRenderer::default());
+        let after_add = world.revision();
+        assert!(after_add > after_create);
+        world.remove_component::<MeshRenderer>(obj);
+        assert!(world.revision() > after_add);
+        let before_destroy = world.revision();
+        world.destroy(obj);
+        assert!(world.revision() > before_destroy);
     }
 
     #[test]

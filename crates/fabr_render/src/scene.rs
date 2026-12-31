@@ -159,6 +159,7 @@ struct OutputTarget {
 pub struct ScenePass {
     scene_render_pass: vk::RenderPass,
     post_render_pass: vk::RenderPass,
+    direct_post_render_pass: vk::RenderPass,
     shadow_render_pass: vk::RenderPass,
     material_layout: vk::DescriptorSetLayout,
     pipeline_layout: vk::PipelineLayout,
@@ -168,6 +169,7 @@ pub struct ScenePass {
     sprite_pipeline: vk::Pipeline,
     shadow_pipeline: vk::Pipeline,
     post_pipeline: vk::Pipeline,
+    direct_post_pipeline: vk::Pipeline,
     sampler: vk::Sampler,
     _shadow_sampler: vk::Sampler,
     pool: vk::DescriptorPool,
@@ -191,9 +193,18 @@ pub struct ScenePass {
 }
 
 impl ScenePass {
-    pub fn new(vk: &VkCore) -> Result<Self, String> {
+    pub fn new(vk: &VkCore, swapchain_format: vk::Format) -> Result<Self, String> {
         let scene_render_pass = create_scene_render_pass(&vk.device)?;
-        let post_render_pass = create_post_render_pass(&vk.device)?;
+        let post_render_pass = create_post_render_pass(
+            &vk.device,
+            COLOR_FORMAT,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        )?;
+        let direct_post_render_pass = create_post_render_pass(
+            &vk.device,
+            swapchain_format,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+        )?;
         let shadow_render_pass = create_shadow_render_pass(&vk.device)?;
 
         let material_layout = descriptor_layout(
@@ -264,6 +275,13 @@ impl ScenePass {
         let post_pipeline = create_fullscreen_pipeline(
             &vk.device,
             post_render_pass,
+            post_pipeline_layout,
+            include_bytes!(concat!(env!("OUT_DIR"), "/post.vert.spv")),
+            include_bytes!(concat!(env!("OUT_DIR"), "/post.frag.spv")),
+        )?;
+        let direct_post_pipeline = create_fullscreen_pipeline(
+            &vk.device,
+            direct_post_render_pass,
             post_pipeline_layout,
             include_bytes!(concat!(env!("OUT_DIR"), "/post.vert.spv")),
             include_bytes!(concat!(env!("OUT_DIR"), "/post.frag.spv")),
@@ -357,6 +375,7 @@ impl ScenePass {
         let mut this = Self {
             scene_render_pass,
             post_render_pass,
+            direct_post_render_pass,
             shadow_render_pass,
             material_layout,
             pipeline_layout,
@@ -366,6 +385,7 @@ impl ScenePass {
             sprite_pipeline,
             shadow_pipeline,
             post_pipeline,
+            direct_post_pipeline,
             sampler,
             _shadow_sampler: shadow_sampler,
             pool,
@@ -510,6 +530,11 @@ impl ScenePass {
             extent,
         });
         Ok(())
+    }
+
+    /// Render pass of the direct-to-swapchain post pass (player without editor UI).
+    pub fn direct_render_pass(&self) -> vk::RenderPass {
+        self.direct_post_render_pass
     }
 
     /// The final post-processed image view shown in the viewport.
@@ -803,6 +828,7 @@ impl ScenePass {
         light_color: [f32; 3],
         ambient: [f32; 3],
         camera: Option<CameraView>,
+        direct: Option<(vk::Framebuffer, vk::Extent2D)>,
     ) -> usize {
         let Some(scene_extent) = self.scene_target.as_ref().map(|t| t.extent) else {
             return 0;
@@ -1154,7 +1180,7 @@ impl ScenePass {
             target.color_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
         }
 
-        // ---- Post pass (ACES tonemap + gamma) into the output target ----
+        // ---- Post pass (ACES tonemap + gamma): offscreen output or direct swapchain ----
         {
             let (hdr_image, hdr_layout) = match &self.scene_target {
                 Some(t) => (t.color_image, t.color_layout),
@@ -1172,8 +1198,24 @@ impl ScenePass {
                 vk::AccessFlags::SHADER_READ,
                 vk::ImageAspectFlags::COLOR,
             );
-            let Some(output) = self.output_target.as_mut() else {
-                return batches.len();
+            let (render_pass, pipeline, framebuffer, post_extent) = match direct {
+                Some((framebuffer, extent)) => (
+                    self.direct_post_render_pass,
+                    self.direct_post_pipeline,
+                    framebuffer,
+                    extent,
+                ),
+                None => {
+                    let Some(output) = self.output_target.as_ref() else {
+                        return batches.len();
+                    };
+                    (
+                        self.post_render_pass,
+                        self.post_pipeline,
+                        output.framebuffer,
+                        out_extent,
+                    )
+                }
             };
             let clear = [vk::ClearValue {
                 color: vk::ClearColorValue {
@@ -1181,34 +1223,31 @@ impl ScenePass {
                 },
             }];
             let rp = vk::RenderPassBeginInfo::default()
-                .render_pass(self.post_render_pass)
-                .framebuffer(output.framebuffer)
+                .render_pass(render_pass)
+                .framebuffer(framebuffer)
                 .render_area(vk::Rect2D {
                     offset: vk::Offset2D { x: 0, y: 0 },
-                    extent: out_extent,
+                    extent: post_extent,
                 })
                 .clear_values(&clear);
             let vp = vk::Viewport {
                 x: 0.0,
                 y: 0.0,
-                width: out_extent.width as f32,
-                height: out_extent.height as f32,
+                width: post_extent.width as f32,
+                height: post_extent.height as f32,
                 min_depth: 0.0,
                 max_depth: 1.0,
             };
             let sc = vk::Rect2D {
                 offset: vk::Offset2D { x: 0, y: 0 },
-                extent: out_extent,
+                extent: post_extent,
             };
             let sets = [self.post_set];
             unsafe {
                 vk.device
                     .cmd_begin_render_pass(cmd, &rp, vk::SubpassContents::INLINE);
-                vk.device.cmd_bind_pipeline(
-                    cmd,
-                    vk::PipelineBindPoint::GRAPHICS,
-                    self.post_pipeline,
-                );
+                vk.device
+                    .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
                 vk.device.cmd_set_viewport(cmd, 0, &[vp]);
                 vk.device.cmd_set_scissor(cmd, 0, &[sc]);
                 vk.device.cmd_bind_descriptor_sets(
@@ -1396,16 +1435,20 @@ fn create_scene_render_pass(device: &ash::Device) -> Result<vk::RenderPass, Stri
     unsafe { device.create_render_pass(&info, None) }.map_err(|e| format!("scene render pass: {e}"))
 }
 
-fn create_post_render_pass(device: &ash::Device) -> Result<vk::RenderPass, String> {
+fn create_post_render_pass(
+    device: &ash::Device,
+    format: vk::Format,
+    final_layout: vk::ImageLayout,
+) -> Result<vk::RenderPass, String> {
     let color = vk::AttachmentDescription::default()
-        .format(COLOR_FORMAT)
+        .format(format)
         .samples(vk::SampleCountFlags::TYPE_1)
         .load_op(vk::AttachmentLoadOp::CLEAR)
         .store_op(vk::AttachmentStoreOp::STORE)
         .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
         .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
         .initial_layout(vk::ImageLayout::UNDEFINED)
-        .final_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+        .final_layout(final_layout);
     let attachments = [color];
     let color_ref = [vk::AttachmentReference::default()
         .attachment(0)

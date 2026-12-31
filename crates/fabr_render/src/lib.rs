@@ -58,6 +58,7 @@ pub struct Renderer {
     height: u32,
     last_pre_present_ms: f64,
     last_draw_calls: usize,
+    direct: bool,
     pub device_name: String,
 }
 
@@ -67,10 +68,38 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> Result<Self, String> {
+        Self::new_with_mode(window, width, height, false)
+    }
+
+    /// Player-mode renderer: post-processed frame goes straight into the swapchain image,
+    /// skipping the offscreen output target and the egui UI pass.
+    pub fn new_direct<W: HasDisplayHandle + HasWindowHandle>(
+        window: &W,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, String> {
+        Self::new_with_mode(window, width, height, true)
+    }
+
+    fn new_with_mode<W: HasDisplayHandle + HasWindowHandle>(
+        window: &W,
+        width: u32,
+        height: u32,
+        direct: bool,
+    ) -> Result<Self, String> {
         let vk = VkCore::new(window)?;
         let ui = UiPass::new(&vk, vk.surface_format.format)?;
-        let swapchain = Swapchain::new(&vk, width, height, ui.render_pass())?;
-        let scene = ScenePass::new(&vk)?;
+        let scene = ScenePass::new(&vk, vk.surface_format.format)?;
+        let swapchain = Swapchain::new(
+            &vk,
+            width,
+            height,
+            if direct {
+                scene.direct_render_pass()
+            } else {
+                ui.render_pass()
+            },
+        )?;
 
         let fence_info = vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED);
         let fence = unsafe { vk.device.create_fence(&fence_info, None) }
@@ -104,6 +133,7 @@ impl Renderer {
             height,
             last_pre_present_ms: 0.0,
             last_draw_calls: 0,
+            direct,
             device_name,
         })
     }
@@ -204,7 +234,12 @@ impl Renderer {
     fn recreate_swapchain(&mut self) -> Result<(), String> {
         unsafe { self.vk.device.device_wait_idle() }.map_err(|e| format!("wait idle: {e}"))?;
         self.swapchain.destroy(&self.vk);
-        self.swapchain = Swapchain::new(&self.vk, self.width, self.height, self.ui.render_pass())?;
+        let render_pass = if self.direct {
+            self.scene.direct_render_pass()
+        } else {
+            self.ui.render_pass()
+        };
+        self.swapchain = Swapchain::new(&self.vk, self.width, self.height, render_pass)?;
         Ok(())
     }
 
@@ -292,7 +327,7 @@ impl Renderer {
         }
 
         self.last_draw_calls = 0;
-        if req.viewport_pixels.is_some() {
+        if self.direct {
             self.last_draw_calls = self.scene.record(
                 &self.vk,
                 self.cmd,
@@ -301,18 +336,31 @@ impl Renderer {
                 req.light_color,
                 req.ambient,
                 req.camera,
+                Some((framebuffer, extent)),
             );
+        } else {
+            if req.viewport_pixels.is_some() {
+                self.last_draw_calls = self.scene.record(
+                    &self.vk,
+                    self.cmd,
+                    req.draws,
+                    req.light_dir,
+                    req.light_color,
+                    req.ambient,
+                    req.camera,
+                    None,
+                );
+            }
+            self.ui.record(
+                &self.vk,
+                self.cmd,
+                framebuffer,
+                extent,
+                req.primitives,
+                req.pixels_per_point,
+                CLEAR_COLOR,
+            )?;
         }
-
-        self.ui.record(
-            &self.vk,
-            self.cmd,
-            framebuffer,
-            extent,
-            req.primitives,
-            req.pixels_per_point,
-            CLEAR_COLOR,
-        )?;
 
         // The UI render pass leaves the swapchain image in TRANSFER_SRC_OPTIMAL.
         if req.capture {

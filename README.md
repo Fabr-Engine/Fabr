@@ -23,7 +23,10 @@ basic post-processing.
 - Vulkan renderer: 4096² directional shadow map (depth-only pipeline, 3×3 PCF, bias), HDR
   scene target (`R16G16B16A16_SFLOAT`) and a fullscreen ACES tonemap + gamma post pass into
   the output target; editor and player viewport show the post-processed image
-- player: per-object material key cache (no per-frame Material hashing/cloning)
+- player: per-object material key cache, cached render list rebuilt only when the world's
+  structure changes (`World::revision`), cached camera/light handles, and a direct-to-swapchain
+  render path (no egui/UI pass in the player, post pass straight to the swapchain image);
+  player binary ~6.9 MB (no scripts) / 7.5 MB (Lua)
 - 2D: orthographic `Camera` (`orthographic`, `orthographic_size`), `SpriteRenderer`
   (`texture`, `color`, `size`), `ShaderKind::Sprite` pipeline (alpha-blended, depth-tested,
   no depth write) on Vulkan, `quad()` primitive, sprites rendered in player and editor;

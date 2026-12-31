@@ -805,7 +805,6 @@ name = "fabr_player"
 version = "0.1.0-dev"
 dependencies = [
  "egui",
- "egui-winit",
  "fabr_asset",
  "fabr_audio",
  "fabr_core",

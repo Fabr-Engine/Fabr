@@ -6,12 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use egui::{Color32, ViewportId, pos2};
 use fabr_asset::{Material, ShaderKind};
 use fabr_math::{Mat4, Vec3};
 use fabr_render::{
     CameraView, DrawItem, FrameRequest, MATERIAL_DEFAULT, MESH_CUBE, MESH_PLANE, MESH_QUAD,
-    MESH_SPHERE, Renderer, VIEWPORT_TEXTURE_ID,
+    MESH_SPHERE, Renderer,
 };
 use fabr_scene::{
     Camera, Light, LightKind, MeshKind, MeshRenderer, MeshSource, Scene, SpriteRenderer,
@@ -35,6 +34,13 @@ struct PackageManifest {
     runtimes: Vec<String>,
 }
 
+struct RenderEntry {
+    handle: u64,
+    mesh: u64,
+    material: u64,
+    scale: Vec3,
+}
+
 #[derive(Default)]
 struct AssetCache {
     next_mesh_key: u64,
@@ -50,8 +56,8 @@ struct AssetCache {
 struct Player {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
-    egui_ctx: egui::Context,
-    egui_state: Option<egui_winit::State>,
+    camera_handle: Option<u64>,
+    light_handle: Option<u64>,
     engine: ScriptEngine,
     assets: AssetCache,
     _audio: Option<fabr_audio::AudioOutput>,
@@ -68,6 +74,8 @@ struct Player {
     bench_phases: [f64; 3],
     bench_engine_ms: f64,
     bench_draw_calls: usize,
+    render_list: Vec<RenderEntry>,
+    render_list_revision: u64,
     present_mode: String,
     bench_warmup: u64,
 }
@@ -156,13 +164,11 @@ impl Player {
         let max_frames = std::env::var("FABR_PLAYER_FRAMES")
             .ok()
             .and_then(|v| v.parse().ok());
-        let ctx = egui::Context::default();
-        ctx.set_visuals(egui::Visuals::dark());
         Ok(Self {
             window: None,
             renderer: None,
-            egui_ctx: ctx,
-            egui_state: None,
+            camera_handle: None,
+            light_handle: None,
             engine,
             assets: AssetCache {
                 next_mesh_key: 100,
@@ -184,6 +190,8 @@ impl Player {
             bench_phases: [0.0; 3],
             bench_engine_ms: 0.0,
             bench_draw_calls: 0,
+            render_list: Vec::new(),
+            render_list_revision: u64::MAX,
             present_mode: String::new(),
             bench_warmup: 30,
         })
@@ -227,86 +235,243 @@ impl Player {
         }
     }
 
-    /// Renderers and world matrices of active objects in the live runtime world.
-    fn frame_objects(&self) -> Vec<(u64, MeshRenderer, Mat4)> {
-        let mut out = Vec::new();
-        self.engine.runtime().with_state(|state| {
-            let world: &World = &state.world;
-            for (handle, _) in world.objects() {
-                if !active_in_world(world, handle) {
-                    continue;
-                }
-                let Some(renderer) = world.get::<MeshRenderer>(handle) else {
-                    continue;
-                };
-                out.push((handle.bits(), renderer.clone(), world.world_matrix(handle)));
-            }
-        });
-        out
-    }
-
-    fn frame_sprites(&self) -> Vec<(u64, SpriteRenderer, Mat4)> {
-        let mut out = Vec::new();
-        self.engine.runtime().with_state(|state| {
+    /// Rebuilds the cached render list (mesh/sprite entries with material keys) when the
+    /// runtime world's structure changed (create/destroy/components).
+    fn rebuild_render_list(&mut self, renderer: &mut Renderer) {
+        let runtime = self.engine.runtime().clone();
+        let revision = runtime.with_state(|state| state.world.revision());
+        if revision == self.render_list_revision {
+            return;
+        }
+        let mut meshes: Vec<(u64, MeshRenderer)> = Vec::new();
+        let mut sprites: Vec<(u64, SpriteRenderer)> = Vec::new();
+        runtime.with_state(|state| {
             let world = &state.world;
             for (handle, _) in world.objects() {
+                if let Some(renderer) = world.get::<MeshRenderer>(handle) {
+                    meshes.push((handle.bits(), renderer.clone()));
+                }
+                if let Some(sprite) = world.get::<SpriteRenderer>(handle) {
+                    sprites.push((handle.bits(), sprite.clone()));
+                }
+            }
+        });
+
+        let mut models = Vec::new();
+        for (_, component) in &meshes {
+            if let MeshSource::Asset(path) = &component.mesh
+                && !self.assets.model_keys.contains_key(path)
+            {
+                models.push(path.clone());
+            }
+        }
+        for path in models {
+            self.load_model_asset(renderer, &path);
+        }
+
+        let mut pending: Vec<(u64, Material, Option<u64>)> = Vec::new();
+        for (handle, component) in &meshes {
+            if self.assets.object_materials.contains_key(handle) {
+                continue;
+            }
+            let material = &component.material;
+            let texture_path = material.texture.clone().filter(|p| !p.is_empty());
+            if let Some(path) = &texture_path
+                && !self.assets.texture_keys.contains_key(path)
+            {
+                self.load_texture_asset(renderer, path);
+            }
+            let state = (material.clone(), texture_path.clone());
+            if self.assets.materials.contains_key(&state) {
+                let key = self.assets.materials[&state];
+                self.assets.object_materials.insert(*handle, key);
+                continue;
+            }
+            let texture_key = texture_path
+                .as_ref()
+                .and_then(|p| self.assets.texture_keys.get(p).copied().flatten());
+            let key = self.assets.next_material_key;
+            self.assets.next_material_key += 1;
+            self.assets.materials.insert(state, key);
+            self.assets.object_materials.insert(*handle, key);
+            pending.push((key, material.clone(), texture_key));
+        }
+        for (handle, sprite) in &sprites {
+            if self.assets.sprite_materials.contains_key(handle) {
+                continue;
+            }
+            let texture_path = if sprite.texture.trim().is_empty() {
+                None
+            } else {
+                Some(sprite.texture.clone())
+            };
+            if let Some(path) = &texture_path
+                && !self.assets.texture_keys.contains_key(path)
+            {
+                self.load_texture_asset(renderer, path);
+            }
+            let material = Material {
+                shader: ShaderKind::Sprite,
+                base_color: sprite.color,
+                metallic: 0.0,
+                roughness: 1.0,
+                texture: texture_path.clone(),
+            };
+            let state = (material.clone(), texture_path);
+            if let Some(&key) = self.assets.materials.get(&state) {
+                self.assets.sprite_materials.insert(*handle, key);
+                continue;
+            }
+            let texture_key = material
+                .texture
+                .as_ref()
+                .and_then(|p| self.assets.texture_keys.get(p).copied().flatten());
+            let key = self.assets.next_material_key;
+            self.assets.next_material_key += 1;
+            self.assets.materials.insert(state, key);
+            self.assets.sprite_materials.insert(*handle, key);
+            pending.push((key, material, texture_key));
+        }
+        if !pending.is_empty() {
+            let batch: Vec<(u64, &Material, Option<u64>)> = pending
+                .iter()
+                .map(|(key, material, texture)| (*key, material, *texture))
+                .collect();
+            if let Err(err) = renderer.sync_materials(&batch) {
+                eprintln!("material error: {err}");
+            }
+        }
+
+        let mut list = Vec::with_capacity(meshes.len() + sprites.len());
+        for (handle, component) in &meshes {
+            let mesh = match &component.mesh {
+                MeshSource::Primitive(MeshKind::Cube) => MESH_CUBE,
+                MeshSource::Primitive(MeshKind::Sphere) => MESH_SPHERE,
+                MeshSource::Primitive(MeshKind::Plane) => MESH_PLANE,
+                MeshSource::Asset(path) => match self.assets.model_keys.get(path) {
+                    Some(Some(key)) => *key,
+                    _ => continue,
+                },
+            };
+            let material = self
+                .assets
+                .object_materials
+                .get(handle)
+                .copied()
+                .unwrap_or(MATERIAL_DEFAULT);
+            list.push(RenderEntry {
+                handle: *handle,
+                mesh,
+                material,
+                scale: Vec3::ONE,
+            });
+        }
+        for (handle, sprite) in &sprites {
+            let material = self
+                .assets
+                .sprite_materials
+                .get(handle)
+                .copied()
+                .unwrap_or(MATERIAL_DEFAULT);
+            list.push(RenderEntry {
+                handle: *handle,
+                mesh: MESH_QUAD,
+                material,
+                scale: Vec3::new(sprite.size.x, sprite.size.y, 1.0),
+            });
+        }
+        self.render_list = list;
+        self.render_list_revision = revision;
+    }
+
+    /// Builds this frame's draws by reading only transforms for the cached render list.
+    fn frame_draws(&mut self, renderer: &mut Renderer) -> Vec<DrawItem> {
+        self.rebuild_render_list(renderer);
+        let mut draws = Vec::with_capacity(self.render_list.len());
+        let runtime = self.engine.runtime().clone();
+        runtime.with_state(|state| {
+            let world = &state.world;
+            for entry in &self.render_list {
+                let handle = fabr_core::Handle::<fabr_world::WorldObject>::from_bits(entry.handle);
                 if !active_in_world(world, handle) {
                     continue;
                 }
-                let Some(sprite) = world.get::<SpriteRenderer>(handle) else {
-                    continue;
+                let model = world.world_matrix(handle);
+                let model = if entry.scale == Vec3::ONE {
+                    model
+                } else {
+                    model * Mat4::from_scale(entry.scale)
                 };
-                let scale = Mat4::from_scale(Vec3::new(sprite.size.x, sprite.size.y, 1.0));
-                out.push((
-                    handle.bits(),
-                    sprite.clone(),
-                    world.world_matrix(handle) * scale,
-                ));
+                draws.push(DrawItem {
+                    mesh: entry.mesh,
+                    material: entry.material,
+                    model,
+                });
             }
         });
-        out
+        draws
     }
 
-    fn light_params(&self) -> ([f32; 3], [f32; 3]) {
+    fn light_params(&mut self) -> ([f32; 3], [f32; 3]) {
         let mut light_dir = Vec3::new(0.5, 1.0, 0.7).normalize();
         let mut light_color = Vec3::new(1.0, 0.97, 0.92);
-        self.engine.runtime().with_state(|state| {
+        let runtime = self.engine.runtime().clone();
+        let cached = self.light_handle;
+        runtime.with_state(|state| {
             let world = &state.world;
-            for (handle, _) in world.objects() {
-                if !active_in_world(world, handle) {
-                    continue;
+            let valid = |h: &fabr_core::Handle<fabr_world::WorldObject>| {
+                active_in_world(world, *h)
+                    && world
+                        .get::<Light>(*h)
+                        .is_some_and(|l| l.kind == LightKind::Directional)
+            };
+            let mut found = cached
+                .map(fabr_core::Handle::from_bits)
+                .filter(|h| valid(h));
+            if found.is_none() {
+                found = world.objects().map(|(h, _)| h).find(valid);
+            }
+            if let Some(handle) = found {
+                self.light_handle = Some(handle.bits());
+                let light = world.get::<Light>(handle).expect("validated");
+                if let Some(t) = world.get::<fabr_scene::Transform>(handle) {
+                    light_dir = t.forward();
                 }
-                if let Some(light) = world.get::<Light>(handle)
-                    && light.kind == LightKind::Directional
-                {
-                    if let Some(t) = world.get::<fabr_scene::Transform>(handle) {
-                        light_dir = t.forward();
-                    }
-                    light_color = Vec3::from_array(light.color) * light.intensity;
-                    break;
-                }
+                light_color = Vec3::from_array(light.color) * light.intensity;
+            } else {
+                self.light_handle = None;
             }
         });
         (light_dir.to_array(), light_color.to_array())
     }
 
-    fn camera_view(&self, width: u32, height: u32) -> Option<CameraView> {
+    fn camera_view(&mut self, width: u32, height: u32) -> Option<CameraView> {
         let aspect = width as f32 / height.max(1) as f32;
         let mut view = None;
-        self.engine.runtime().with_state(|state| {
+        let runtime = self.engine.runtime().clone();
+        let cached = self.camera_handle;
+        runtime.with_state(|state| {
             let world = &state.world;
-            for (handle, _) in world.objects() {
-                if !active_in_world(world, handle) {
-                    continue;
-                }
-                let Some(camera) = world.get::<Camera>(handle) else {
-                    continue;
-                };
-                let Some(transform) = world.get::<fabr_scene::Transform>(handle) else {
-                    continue;
-                };
+            let valid = |h: &fabr_core::Handle<fabr_world::WorldObject>| {
+                active_in_world(world, *h)
+                    && world.get::<Camera>(*h).is_some()
+                    && world.get::<fabr_scene::Transform>(*h).is_some()
+            };
+            let mut found = cached
+                .map(fabr_core::Handle::from_bits)
+                .filter(|h| valid(h));
+            if found.is_none() {
+                found = world.objects().map(|(h, _)| h).find(valid);
+            }
+            if let Some(handle) = found {
+                self.camera_handle = Some(handle.bits());
+                let camera = world.get::<Camera>(handle).expect("validated");
+                let transform = world
+                    .get::<fabr_scene::Transform>(handle)
+                    .expect("validated");
                 view = Some(CameraView::from_camera(transform, aspect, camera));
-                break;
+            } else {
+                self.camera_handle = None;
             }
         });
         view
@@ -369,7 +534,7 @@ impl Player {
             self.startup_ms.unwrap_or(0.0),
             rss,
             hwm,
-            self.frame_objects().len(),
+            self.render_list.len(),
             self.bench_draw_calls
         );
         if self.bench_phases[0] > 0.0 {
@@ -384,172 +549,14 @@ impl Player {
         }
     }
 
-    fn sync_render_assets(
-        &mut self,
-        objects: &[(u64, MeshRenderer, Mat4)],
-        renderer: &mut Renderer,
-    ) {
-        let mut models = Vec::new();
-        for (_, component, _) in objects {
-            if let MeshSource::Asset(path) = &component.mesh
-                && !self.assets.model_keys.contains_key(path)
-            {
-                models.push(path.clone());
-            }
-        }
-        for path in models {
-            self.load_model_asset(renderer, &path);
-        }
-        let mut pending: Vec<(u64, Material, Option<u64>)> = Vec::new();
-        for (handle, component, _) in objects {
-            if self.assets.object_materials.contains_key(handle) {
-                continue;
-            }
-            let material = &component.material;
-            let texture_path = material.texture.clone().filter(|p| !p.is_empty());
-            if let Some(path) = &texture_path
-                && !self.assets.texture_keys.contains_key(path)
-            {
-                self.load_texture_asset(renderer, path);
-            }
-            let state = (material.clone(), texture_path.clone());
-            if self.assets.materials.contains_key(&state) {
-                continue;
-            }
-            let texture_key = texture_path
-                .as_ref()
-                .and_then(|p| self.assets.texture_keys.get(p).copied().flatten());
-            let key = *self.assets.materials.entry(state).or_insert_with(|| {
-                let key = self.assets.next_material_key;
-                self.assets.next_material_key += 1;
-                key
-            });
-            self.assets.object_materials.insert(*handle, key);
-            if pending.iter().all(|(k, _, _)| *k != key) {
-                pending.push((key, material.clone(), texture_key));
-            }
-        }
-        // Sprites: material = Sprite shader with the sprite's texture and tint.
-        let sprites = self.frame_sprites();
-        for (handle, sprite, _) in &sprites {
-            if self.assets.sprite_materials.contains_key(handle) {
-                continue;
-            }
-            let texture_path = if sprite.texture.trim().is_empty() {
-                None
-            } else {
-                Some(sprite.texture.clone())
-            };
-            if let Some(path) = &texture_path
-                && !self.assets.texture_keys.contains_key(path)
-            {
-                self.load_texture_asset(renderer, path);
-            }
-            let material = Material {
-                shader: ShaderKind::Sprite,
-                base_color: sprite.color,
-                metallic: 0.0,
-                roughness: 1.0,
-                texture: texture_path.clone(),
-            };
-            let key = *self
-                .assets
-                .materials
-                .entry((material.clone(), texture_path))
-                .or_insert_with(|| {
-                    let key = self.assets.next_material_key;
-                    self.assets.next_material_key += 1;
-                    key
-                });
-            self.assets.sprite_materials.insert(*handle, key);
-            if pending.iter().all(|(k, _, _)| *k != key) {
-                let texture_key = material
-                    .texture
-                    .as_ref()
-                    .and_then(|p| self.assets.texture_keys.get(p).copied().flatten());
-                pending.push((key, material, texture_key));
-            }
-        }
-        if !pending.is_empty() {
-            let batch: Vec<(u64, &Material, Option<u64>)> = pending
-                .iter()
-                .map(|(key, material, texture)| (*key, material, *texture))
-                .collect();
-            if let Err(err) = renderer.sync_materials(&batch) {
-                eprintln!("material error: {err}");
-            }
-        }
-    }
-
-    fn collect_draws(
-        &self,
-        objects: &[(u64, MeshRenderer, Mat4)],
-    ) -> (Vec<DrawItem>, [f32; 3], [f32; 3]) {
-        let mut draws = Vec::new();
-        for (handle, component, model) in objects {
-            let mesh = match &component.mesh {
-                MeshSource::Primitive(MeshKind::Cube) => MESH_CUBE,
-                MeshSource::Primitive(MeshKind::Sphere) => MESH_SPHERE,
-                MeshSource::Primitive(MeshKind::Plane) => MESH_PLANE,
-                MeshSource::Asset(path) => match self.assets.model_keys.get(path) {
-                    Some(Some(key)) => *key,
-                    _ => continue,
-                },
-            };
-            let material = self
-                .assets
-                .object_materials
-                .get(handle)
-                .copied()
-                .unwrap_or(MATERIAL_DEFAULT);
-            draws.push(DrawItem {
-                mesh,
-                material,
-                model: *model,
-            });
-        }
-        for (handle, _, model) in self.frame_sprites() {
-            let material = self
-                .assets
-                .sprite_materials
-                .get(&handle)
-                .copied()
-                .unwrap_or(MATERIAL_DEFAULT);
-            draws.push(DrawItem {
-                mesh: MESH_QUAD,
-                material,
-                model,
-            });
-        }
-        let (light_dir, light_color) = self.light_params();
-        (draws, light_dir, light_color)
-    }
-
     fn draw_frame(&mut self, event_loop: &ActiveEventLoop) {
         let frame_start = Instant::now();
         let Some(window) = self.window.clone() else {
             return;
         };
-        let Some(mut egui_state) = self.egui_state.take() else {
-            return;
-        };
-        let raw_input = egui_state.take_egui_input(&window);
-        let ctx = self.egui_ctx.clone();
-        let mut full_output = ctx.run_ui(raw_input, |ui| {
-            let rect = ui.max_rect();
-            let _ = ui.allocate_rect(rect, egui::Sense::hover());
-            ui.painter().image(
-                VIEWPORT_TEXTURE_ID,
-                rect,
-                egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        });
-        egui_state.handle_platform_output(&window, full_output.platform_output);
-        self.egui_state = Some(egui_state);
-
-        let ppp = full_output.pixels_per_point;
-        let primitives = ctx.tessellate(full_output.shapes, ppp);
+        let ppp = 1.0f32;
+        let primitives: [egui::ClippedPrimitive; 0] = [];
+        let textures_delta = egui::TexturesDelta::default();
 
         let now = Instant::now();
         let real_dt = now.duration_since(self.last_frame).as_secs_f32();
@@ -578,19 +585,18 @@ impl Player {
             return;
         };
         let phase_assets = Instant::now();
-        let objects = self.frame_objects();
-        self.sync_render_assets(&objects, &mut renderer);
-        let (draws, light_dir, light_color) = self.collect_draws(&objects);
+        let draws = self.frame_draws(&mut renderer);
         if self.bench_frames.is_some() && self.frame >= self.bench_warmup {
             self.bench_phases[1] += phase_assets.elapsed().as_secs_f64() * 1000.0;
         }
         let phase_render = Instant::now();
         let (w, h) = renderer.size();
         let camera = self.camera_view(w.max(16), h.max(16));
+        let (light_dir, light_color) = self.light_params();
         let capture = capturing && self.frame + 1 >= self.shot_frame;
         let result = renderer.render(FrameRequest {
             primitives: &primitives,
-            textures_delta: &full_output.textures_delta,
+            textures_delta: &textures_delta,
             pixels_per_point: ppp,
             viewport_pixels: Some((w.max(16), h.max(16))),
             draws: &draws,
@@ -600,7 +606,6 @@ impl Player {
             camera,
             capture,
         });
-        full_output.textures_delta.clear();
         if self.bench_frames.is_some() && self.frame >= self.bench_warmup {
             self.bench_phases[2] += phase_render.elapsed().as_secs_f64() * 1000.0;
         }
@@ -697,21 +702,13 @@ impl ApplicationHandler for Player {
         let window = event_loop.create_window(attrs).expect("create window");
         let window = Arc::new(window);
         let size = window.inner_size();
-        let renderer = Renderer::new(&*window, size.width, size.height).expect("create renderer");
+        let renderer =
+            Renderer::new_direct(&*window, size.width, size.height).expect("create renderer");
         println!(
             "renderer: {} (present mode {})",
             renderer.device_name(),
             renderer.present_mode()
         );
-        let egui_state = egui_winit::State::new(
-            self.egui_ctx.clone(),
-            ViewportId::ROOT,
-            &*window,
-            Some(window.scale_factor() as f32),
-            None,
-            Some(2048),
-        );
-        self.egui_state = Some(egui_state);
         self.present_mode = renderer.present_mode();
         self.renderer = Some(renderer);
         self.window = Some(window);
@@ -724,9 +721,6 @@ impl ApplicationHandler for Player {
         _window_id: WindowId,
         event: WindowEvent,
     ) {
-        if let (Some(window), Some(egui_state)) = (&self.window, &mut self.egui_state) {
-            let _ = egui_state.on_window_event(window, &event);
-        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
