@@ -76,6 +76,9 @@ struct Player {
     bench_draw_calls: usize,
     render_list: Vec<RenderEntry>,
     render_list_revision: u64,
+    handle_scratch: Vec<u64>,
+    matrix_scratch: Vec<Option<Mat4>>,
+    draw_scratch: Vec<DrawItem>,
     present_mode: String,
     bench_warmup: u64,
 }
@@ -192,6 +195,9 @@ impl Player {
             bench_draw_calls: 0,
             render_list: Vec::new(),
             render_list_revision: u64::MAX,
+            handle_scratch: Vec::new(),
+            matrix_scratch: Vec::new(),
+            draw_scratch: Vec::new(),
             present_mode: String::new(),
             bench_warmup: 30,
         })
@@ -384,32 +390,33 @@ impl Player {
         self.render_list_revision = revision;
     }
 
-    /// Builds this frame's draws by reading only transforms for the cached render list.
-    fn frame_draws(&mut self, renderer: &mut Renderer) -> Vec<DrawItem> {
+    /// Builds this frame's draws into the reusable scratch buffers by reading only
+    /// transforms for the cached render list.
+    fn frame_draws(&mut self, renderer: &mut Renderer) {
         self.rebuild_render_list(renderer);
-        let mut draws = Vec::with_capacity(self.render_list.len());
+        self.handle_scratch.clear();
+        self.handle_scratch
+            .extend(self.render_list.iter().map(|e| e.handle));
         let runtime = self.engine.runtime().clone();
         runtime.with_state(|state| {
-            let world = &state.world;
-            for entry in &self.render_list {
-                let handle = fabr_core::Handle::<fabr_world::WorldObject>::from_bits(entry.handle);
-                if !active_in_world(world, handle) {
-                    continue;
-                }
-                let model = world.world_matrix(handle);
-                let model = if entry.scale == Vec3::ONE {
-                    model
-                } else {
-                    model * Mat4::from_scale(entry.scale)
-                };
-                draws.push(DrawItem {
-                    mesh: entry.mesh,
-                    material: entry.material,
-                    model,
-                });
-            }
+            state
+                .world
+                .active_world_matrices(&self.handle_scratch, &mut self.matrix_scratch);
         });
-        draws
+        self.draw_scratch.clear();
+        for (entry, matrix) in self.render_list.iter().zip(self.matrix_scratch.iter()) {
+            let Some(mut model) = *matrix else {
+                continue;
+            };
+            if entry.scale != Vec3::ONE {
+                model *= Mat4::from_scale(entry.scale);
+            }
+            self.draw_scratch.push(DrawItem {
+                mesh: entry.mesh,
+                material: entry.material,
+                model,
+            });
+        }
     }
 
     fn light_params(&mut self) -> ([f32; 3], [f32; 3]) {
@@ -585,7 +592,7 @@ impl Player {
             return;
         };
         let phase_assets = Instant::now();
-        let draws = self.frame_draws(&mut renderer);
+        self.frame_draws(&mut renderer);
         if self.bench_frames.is_some() && self.frame >= self.bench_warmup {
             self.bench_phases[1] += phase_assets.elapsed().as_secs_f64() * 1000.0;
         }
@@ -599,7 +606,7 @@ impl Player {
             textures_delta: &textures_delta,
             pixels_per_point: ppp,
             viewport_pixels: Some((w.max(16), h.max(16))),
-            draws: &draws,
+            draws: &self.draw_scratch,
             light_dir,
             light_color,
             ambient: [0.16, 0.17, 0.20],

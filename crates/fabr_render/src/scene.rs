@@ -861,7 +861,8 @@ impl ScenePass {
         }
         let mut batches: Vec<Batch> = Vec::new();
         let mut batch_index: HashMap<(u64, u64), usize> = HashMap::new();
-        let mut entries: Vec<(f32, Mat4)> = Vec::with_capacity(draws.len());
+        let mut depths: Vec<f32> = Vec::with_capacity(draws.len());
+        let mut models: Vec<Mat4> = Vec::with_capacity(draws.len());
         let mut bounds_min = Vec3::splat(f32::INFINITY);
         let mut bounds_max = Vec3::splat(f32::NEG_INFINITY);
         let mut last_key: Option<(u64, u64)> = None;
@@ -893,15 +894,17 @@ impl ScenePass {
                     cached
                 }
             };
-            let world_center = draw.model.transform_point3(center);
-            let scale = draw
-                .model
-                .x_axis
-                .truncate()
-                .length()
-                .max(draw.model.y_axis.truncate().length())
-                .max(draw.model.z_axis.truncate().length());
-            let world_radius = radius * scale;
+            let m = &draw.model;
+            let world_center = Vec3::new(
+                m.x_axis.x * center.x + m.y_axis.x * center.y + m.z_axis.x * center.z + m.w_axis.x,
+                m.x_axis.y * center.x + m.y_axis.y * center.y + m.z_axis.y * center.z + m.w_axis.y,
+                m.x_axis.z * center.x + m.y_axis.z * center.y + m.z_axis.z * center.z + m.w_axis.z,
+            );
+            let axis_sq = |a: &Vec4| a.x * a.x + a.y * a.y + a.z * a.z;
+            let scale_sq = axis_sq(&m.x_axis)
+                .max(axis_sq(&m.y_axis))
+                .max(axis_sq(&m.z_axis));
+            let world_radius = radius * scale_sq.sqrt();
             if !sphere_in_frustum(&planes, world_center, world_radius) {
                 continue;
             }
@@ -916,14 +919,15 @@ impl ScenePass {
                         shader,
                         descriptor,
                         index_count,
-                        start: entries.len(),
+                        start: models.len(),
                         count: 0,
                     });
                     batch_index.insert(key, batches.len() - 1);
                     batches.len() - 1
                 }
             };
-            entries.push((view_z, draw.model));
+            depths.push(view_z);
+            models.push(draw.model);
             batches[slot].count += 1;
         }
 
@@ -946,12 +950,18 @@ impl ScenePass {
         let light_view_proj = light_proj * light_view;
 
         // Order instances front-to-back within each batch (camera depth) so early-z rejects
-        // occluded fragments before shading.
-        for batch in &batches {
-            let range = batch.start..batch.start + batch.count as usize;
-            entries[range.clone()].sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        // occluded fragments before shading. Sort a compact index array by depth instead of
+        // moving 64-byte matrices around.
+        let mut order: Vec<u32> = (0..models.len() as u32).collect();
+        if models.len() > 1 {
+            for batch in &batches {
+                let start = batch.start;
+                let end = start + batch.count as usize;
+                order[start..end]
+                    .sort_unstable_by(|&a, &b| depths[b as usize].total_cmp(&depths[a as usize]));
+            }
         }
-        let instances: Vec<Mat4> = entries.iter().map(|e| e.1).collect();
+        let instances: Vec<Mat4> = order.iter().map(|&i| models[i as usize]).collect();
 
         let frame = FrameUniform {
             light_dir: [light_dir[0], light_dir[1], light_dir[2], 0.0],

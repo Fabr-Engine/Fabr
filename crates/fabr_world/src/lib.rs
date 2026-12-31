@@ -477,6 +477,56 @@ impl World {
         map.get(&source).copied()
     }
 
+    /// World matrices for the given handle bits, `None` when the object is missing or its
+    /// hierarchy is inactive. Looks up the Transform column once for root objects.
+    pub fn active_world_matrices(&self, handles: &[u64], out: &mut Vec<Option<Mat4>>) {
+        out.clear();
+        out.reserve(handles.len());
+        let transforms = self.column::<Transform>();
+        for &bits in handles {
+            let handle = Handle::<WorldObject>::from_bits(bits);
+            let Some(obj) = self.objects.get(handle) else {
+                out.push(None);
+                continue;
+            };
+            if !self.hierarchy_active(obj) {
+                out.push(None);
+                continue;
+            }
+            if obj.parent.is_none() {
+                let matrix = transforms
+                    .and_then(|col| col.rows.get(handle.index() as usize))
+                    .and_then(|row| row.as_ref())
+                    .map(Transform::local_matrix);
+                out.push(matrix);
+            } else {
+                out.push(Some(self.world_matrix(handle)));
+            }
+        }
+    }
+
+    fn hierarchy_active(&self, obj: &WorldObject) -> bool {
+        if !obj.active {
+            return false;
+        }
+        let mut parent = obj.parent;
+        let mut depth = 0;
+        while let Some(handle) = parent {
+            let Some(ancestor) = self.objects.get(handle) else {
+                return false;
+            };
+            if !ancestor.active {
+                return false;
+            }
+            parent = ancestor.parent;
+            depth += 1;
+            if depth > 256 {
+                return false;
+            }
+        }
+        true
+    }
+
     pub fn snapshot(&self) -> World {
         self.clone()
     }

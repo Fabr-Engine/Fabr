@@ -11,6 +11,9 @@ var total := 0
 func _ready() -> void:
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	Engine.max_fps = 0
+	var fenv := OS.get_environment("BENCH_FRAMES")
+	if fenv != "":
+		target = int(fenv)
 	var mesh := BoxMesh.new()
 	mesh.size = Vector3.ONE
 	var mat := StandardMaterial3D.new()
@@ -41,8 +44,11 @@ func _ready() -> void:
 	add_child(cam)
 	if total <= 1000:
 		cam.look_at_from_position(Vector3(12, 10, 16), Vector3.ZERO, Vector3.UP)
-	else:
+	elif total <= 10000:
 		cam.look_at_from_position(Vector3(30, 24, 38), Vector3.ZERO, Vector3.UP)
+	else:
+		cam.far = 2000.0
+		cam.look_at_from_position(Vector3(160, 130, 210), Vector3.ZERO, Vector3.UP)
 	cam.current = true
 	var light := DirectionalLight3D.new()
 	light.rotation_degrees = Vector3(-50, -30, 0)

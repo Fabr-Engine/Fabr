@@ -6,9 +6,9 @@ using UnityEngine;
 public class Bench : MonoBehaviour
 {
     const int Warmup = 30;
-    const int Frames = 300;
+    int frames = 300;
 
-    double[] times = new double[Frames];
+    double[] times;
     int frame;
     double lastMs;
     double startupMs;
@@ -32,6 +32,8 @@ public class Bench : MonoBehaviour
         QualitySettings.vSyncCount = 0;
         Application.targetFrameRate = -1;
         string grid = Arg("-benchgrid", "20x20x25");
+        frames = int.Parse(Arg("-benchframes", "300"));
+        times = new double[frames];
         string[] dims = grid.Split('x');
         nx = int.Parse(dims[0]);
         ny = int.Parse(dims[1]);
@@ -66,7 +68,9 @@ public class Bench : MonoBehaviour
         var cam = camGo.AddComponent<Camera>();
         cam.fieldOfView = 60f;
         cam.farClipPlane = 400f;
-        camGo.transform.position = total <= 1000 ? new Vector3(12f, 10f, 16f) : new Vector3(30f, 24f, 38f);
+        if (total <= 1000) camGo.transform.position = new Vector3(12f, 10f, 16f);
+        else if (total <= 10000) camGo.transform.position = new Vector3(30f, 24f, 38f);
+        else { cam.farClipPlane = 2000f; camGo.transform.position = new Vector3(160f, 130f, 210f); }
         camGo.transform.LookAt(Vector3.zero);
         var lightGo = new GameObject("Light");
         var light = lightGo.AddComponent<Light>();
@@ -90,7 +94,7 @@ public class Bench : MonoBehaviour
         }
         lastMs = now;
         frame++;
-        if (frame == Warmup + Frames + 1)
+        if (frame == Warmup + frames + 1)
         {
             Array.Sort(times);
             double sum = 0;

@@ -140,7 +140,7 @@ Same test scene (grid of unit cubes, camera + directional light, 1280×720) acro
   `tools/bench_godot/` (`GODOT=/path/to/godot`, `export_presets.cfg` Linux preset; falls back
   to the editor binary when export templates are missing).
 - `tools/bench_unity/Bench.cs` — Unity URP counterpart (needs an activated Unity license).
-- Results and caveats: `~/notes/fabr/bench/benchmark-2026-12-31.md`.
+- Results and caveats: `~/notes/fabr/bench/` (real display, Xvfb, and 1M-cube runs).
 
 ## Licences
 
