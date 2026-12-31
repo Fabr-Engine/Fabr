@@ -297,13 +297,15 @@ impl ScenePass {
         let sampler = unsafe { vk.device.create_sampler(&sampler_info, None) }
             .map_err(|e| format!("scene sampler: {e}"))?;
         let shadow_sampler_info = vk::SamplerCreateInfo::default()
-            .mag_filter(vk::Filter::NEAREST)
-            .min_filter(vk::Filter::NEAREST)
+            .mag_filter(vk::Filter::LINEAR)
+            .min_filter(vk::Filter::LINEAR)
             .mipmap_mode(vk::SamplerMipmapMode::NEAREST)
             .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_BORDER)
             .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_BORDER)
             .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_BORDER)
-            .border_color(vk::BorderColor::FLOAT_OPAQUE_WHITE);
+            .border_color(vk::BorderColor::FLOAT_OPAQUE_WHITE)
+            .compare_enable(true)
+            .compare_op(vk::CompareOp::LESS_OR_EQUAL);
         let shadow_sampler = unsafe { vk.device.create_sampler(&shadow_sampler_info, None) }
             .map_err(|e| format!("shadow sampler: {e}"))?;
 
@@ -849,29 +851,6 @@ impl ScenePass {
         let view_proj = proj * view;
         let planes = frustum_planes(&view_proj);
 
-        // Directional light view-projection for the shadow map.
-        let dir = Vec3::from_array(light_dir).normalize_or_zero();
-        let dir = if dir == Vec3::ZERO {
-            Vec3::new(0.0, -1.0, 0.0)
-        } else {
-            dir
-        };
-        let light_pos = -dir * 70.0;
-        let light_up = if dir.y.abs() > 0.95 { Vec3::Z } else { Vec3::Y };
-        let light_view = look_at_mat4(light_pos, Vec3::ZERO, light_up);
-        let light_proj = vulkan::orthographic(-30.0, 30.0, -30.0, 30.0, 1.0, 150.0);
-        let light_view_proj = light_proj * light_view;
-
-        let frame = FrameUniform {
-            light_dir: [light_dir[0], light_dir[1], light_dir[2], 0.0],
-            light_color: [light_color[0], light_color[1], light_color[2], 0.0],
-            ambient: [ambient[0], ambient[1], ambient[2], 0.0],
-            camera_pos: [eye.x, eye.y, eye.z, 1.0],
-            light_view_proj: light_view_proj.to_cols_array_2d(),
-        };
-        self.frame_buffer
-            .write(&vk.device, bytemuck::bytes_of(&frame));
-
         struct Batch {
             mesh: u64,
             shader: ShaderKind,
@@ -882,19 +861,39 @@ impl ScenePass {
         }
         let mut batches: Vec<Batch> = Vec::new();
         let mut batch_index: HashMap<(u64, u64), usize> = HashMap::new();
-        let mut instances: Vec<Mat4> = Vec::with_capacity(draws.len());
+        let mut entries: Vec<(f32, Mat4)> = Vec::with_capacity(draws.len());
+        let mut bounds_min = Vec3::splat(f32::INFINITY);
+        let mut bounds_max = Vec3::splat(f32::NEG_INFINITY);
+        let mut last_key: Option<(u64, u64)> = None;
+        let mut last_mesh: Option<(ShaderKind, vk::DescriptorSet, u32, Vec3, f32)> = None;
         for draw in draws {
-            let Some(mesh) = self.meshes.get(&draw.mesh) else {
-                continue;
+            let key = (draw.mesh, draw.material);
+            let (shader, descriptor, index_count, center, radius) = match last_key {
+                Some(last) if last == key => last_mesh.expect("cached"),
+                _ => {
+                    let Some(mesh) = self.meshes.get(&draw.mesh) else {
+                        continue;
+                    };
+                    let Some(material) = self
+                        .materials
+                        .get(&draw.material)
+                        .or_else(|| self.materials.get(&MATERIAL_DEFAULT))
+                    else {
+                        continue;
+                    };
+                    let cached = (
+                        material.shader,
+                        material.descriptor,
+                        mesh.index_count,
+                        mesh.center,
+                        mesh.radius,
+                    );
+                    last_key = Some(key);
+                    last_mesh = Some(cached);
+                    cached
+                }
             };
-            let Some(material) = self
-                .materials
-                .get(&draw.material)
-                .or_else(|| self.materials.get(&MATERIAL_DEFAULT))
-            else {
-                continue;
-            };
-            let world_center = draw.model.transform_point3(mesh.center);
+            let world_center = draw.model.transform_point3(center);
             let scale = draw
                 .model
                 .x_axis
@@ -902,28 +901,67 @@ impl ScenePass {
                 .length()
                 .max(draw.model.y_axis.truncate().length())
                 .max(draw.model.z_axis.truncate().length());
-            if !sphere_in_frustum(&planes, world_center, mesh.radius * scale) {
+            let world_radius = radius * scale;
+            if !sphere_in_frustum(&planes, world_center, world_radius) {
                 continue;
             }
-            let key = (draw.mesh, draw.material);
+            bounds_min = bounds_min.min(world_center - Vec3::splat(world_radius));
+            bounds_max = bounds_max.max(world_center + Vec3::splat(world_radius));
+            let view_z = view.transform_point3(world_center).z;
             let slot = match batch_index.get(&key) {
                 Some(&slot) => slot,
                 None => {
                     batches.push(Batch {
                         mesh: draw.mesh,
-                        shader: material.shader,
-                        descriptor: material.descriptor,
-                        index_count: mesh.index_count,
-                        start: instances.len(),
+                        shader,
+                        descriptor,
+                        index_count,
+                        start: entries.len(),
                         count: 0,
                     });
                     batch_index.insert(key, batches.len() - 1);
                     batches.len() - 1
                 }
             };
-            instances.push(draw.model);
+            entries.push((view_z, draw.model));
             batches[slot].count += 1;
         }
+
+        // Directional light shadow frustum: centered on the visible bounds with a fixed
+        // 80x80 m footprint (tight fits explode shadow-map fill for dense clusters).
+        let dir = Vec3::from_array(light_dir).normalize_or_zero();
+        let dir = if dir == Vec3::ZERO {
+            Vec3::new(0.0, -1.0, 0.0)
+        } else {
+            dir
+        };
+        let light_up = if dir.y.abs() > 0.95 { Vec3::Z } else { Vec3::Y };
+        let center = if batches.is_empty() {
+            Vec3::ZERO
+        } else {
+            (bounds_min + bounds_max) * 0.5
+        };
+        let light_view = look_at_mat4(center - dir * 90.0, center, light_up);
+        let light_proj = vulkan::orthographic(-40.0, 40.0, -40.0, 40.0, 1.0, 200.0);
+        let light_view_proj = light_proj * light_view;
+
+        // Order instances front-to-back within each batch (camera depth) so early-z rejects
+        // occluded fragments before shading.
+        for batch in &batches {
+            let range = batch.start..batch.start + batch.count as usize;
+            entries[range.clone()].sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        }
+        let instances: Vec<Mat4> = entries.iter().map(|e| e.1).collect();
+
+        let frame = FrameUniform {
+            light_dir: [light_dir[0], light_dir[1], light_dir[2], 0.0],
+            light_color: [light_color[0], light_color[1], light_color[2], 0.0],
+            ambient: [ambient[0], ambient[1], ambient[2], 0.0],
+            camera_pos: [eye.x, eye.y, eye.z, 1.0],
+            light_view_proj: light_view_proj.to_cols_array_2d(),
+        };
+        self.frame_buffer
+            .write(&vk.device, bytemuck::bytes_of(&frame));
 
         if !batches.is_empty() {
             let needed = (instances.len() * std::mem::size_of::<Mat4>()) as u64;
@@ -949,8 +987,12 @@ impl ScenePass {
             }
         }
 
+        let skip_shadow = std::env::var_os("FABR_SKIP_SHADOW").is_some();
+        let skip_main = std::env::var_os("FABR_SKIP_MAIN").is_some();
+        let skip_post = std::env::var_os("FABR_SKIP_POST").is_some();
+
         // ---- Shadow depth pass ----
-        if !batches.is_empty() {
+        if !batches.is_empty() && !skip_shadow {
             cmd_image_barrier(
                 &vk.device,
                 cmd,
@@ -1129,7 +1171,7 @@ impl ScenePass {
             }
             let instance_buffer = self.instance_buffer.as_ref();
             let mut bound_shader: Option<ShaderKind> = None;
-            for batch in &batches {
+            for batch in batches.iter().filter(|_| !skip_main) {
                 let Some(mesh) = self.meshes.get(&batch.mesh) else {
                     continue;
                 };
@@ -1258,7 +1300,9 @@ impl ScenePass {
                     &sets,
                     &[],
                 );
-                vk.device.cmd_draw(cmd, 3, 1, 0, 0);
+                if !skip_post {
+                    vk.device.cmd_draw(cmd, 3, 1, 0, 0);
+                }
                 vk.device.cmd_end_render_pass(cmd);
             }
         }
@@ -1616,7 +1660,7 @@ fn create_depth_pipeline(
         .scissor_count(1);
     let rasterizer = vk::PipelineRasterizationStateCreateInfo::default()
         .polygon_mode(vk::PolygonMode::FILL)
-        .cull_mode(vk::CullModeFlags::NONE)
+        .cull_mode(vk::CullModeFlags::BACK)
         .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
         .line_width(1.0)
         .depth_bias_enable(true)

@@ -11,7 +11,7 @@ layout(set = 1, binding = 0) uniform Frame {
     vec4 camera_pos;
     mat4 light_view_proj;
 } frame;
-layout(set = 1, binding = 1) uniform sampler2D shadow_map;
+layout(set = 1, binding = 1) uniform sampler2DShadow shadow_map;
 layout(location = 0) in vec3 v_world_pos;
 layout(location = 1) in vec3 v_normal;
 layout(location = 2) in vec2 v_uv;
@@ -26,14 +26,13 @@ float shadow_factor(vec3 world_pos, vec3 n, vec3 l) {
     }
     float bias = max(0.0025 * (1.0 - dot(n, l)), 0.0008);
     vec2 texel = 1.0 / vec2(textureSize(shadow_map, 0));
+    float ref = proj.z - bias;
     float sum = 0.0;
-    for (int x = -1; x <= 1; x++) {
-        for (int y = -1; y <= 1; y++) {
-            float d = texture(shadow_map, uv + vec2(float(x), float(y)) * texel).r;
-            sum += (proj.z - bias <= d) ? 1.0 : 0.0;
-        }
-    }
-    return sum / 9.0;
+    sum += texture(shadow_map, vec3(uv + vec2(-0.5, -0.5) * texel, ref));
+    sum += texture(shadow_map, vec3(uv + vec2(0.5, -0.5) * texel, ref));
+    sum += texture(shadow_map, vec3(uv + vec2(-0.5, 0.5) * texel, ref));
+    sum += texture(shadow_map, vec3(uv + vec2(0.5, 0.5) * texel, ref));
+    return sum * 0.25;
 }
 void main() {
     vec4 tex = texture(base_map, v_uv);
