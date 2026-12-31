@@ -16,12 +16,12 @@ use crate::value::Value;
 
 static NEXT_LOAD: AtomicU64 = AtomicU64::new(1);
 
-struct HostData {
-    runtime: Runtime,
-    out_str: RefCell<Vec<u8>>,
+pub(crate) struct HostData {
+    pub(crate) runtime: Runtime,
+    pub(crate) out_str: RefCell<Vec<u8>>,
 }
 
-fn make_host(data: &HostData) -> FabrHost {
+pub(crate) fn make_host(data: &HostData) -> FabrHost {
     FabrHost {
         userdata: (data as *const HostData).cast_mut().cast(),
         call: host_call,

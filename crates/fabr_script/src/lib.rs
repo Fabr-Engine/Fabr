@@ -1,5 +1,6 @@
 //! Fabr scripting: one shared op table executed by the Lua, C# and Rust (cdylib) hosts.
 
+pub mod csharp_host;
 pub mod engine;
 pub mod lua;
 pub mod plugin;

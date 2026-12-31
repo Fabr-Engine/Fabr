@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use fabr_scene::{Scene, ScriptComponent};
 use fabr_world::World;
 
+use crate::csharp_host::CsPlugin;
 use crate::lua::LuaBehaviour;
 use crate::runtime::Runtime;
 use crate::rust_host::RustPlugin;
@@ -14,6 +15,7 @@ use crate::rust_host::RustPlugin;
 enum Host {
     Lua(LuaBehaviour),
     Rust { id: u64 },
+    Cs { id: i64 },
 }
 
 struct Instance {
@@ -28,6 +30,7 @@ pub struct ScriptEngine {
     runtime: Runtime,
     instances: Vec<Instance>,
     plugins: HashMap<PathBuf, RustPlugin>,
+    cs_plugins: HashMap<PathBuf, CsPlugin>,
     errors: Vec<String>,
 }
 
@@ -44,6 +47,7 @@ impl ScriptEngine {
         let runtime = Runtime::new(world);
         let mut instances = Vec::new();
         let mut plugins: HashMap<PathBuf, RustPlugin> = HashMap::new();
+        let mut cs_plugins: HashMap<PathBuf, CsPlugin> = HashMap::new();
         let mut errors = Vec::new();
         for obj in &scene.objects {
             let Some(script) = obj.get::<ScriptComponent>() else {
@@ -77,6 +81,22 @@ impl ScriptEngine {
                     let id = plugin.create(&runtime, object);
                     Ok(Host::Rust { id })
                 }
+                Some("cs") => {
+                    if !cs_plugins.contains_key(&path) {
+                        match CsPlugin::load(&path) {
+                            Ok(plugin) => {
+                                cs_plugins.insert(path.clone(), plugin);
+                            }
+                            Err(err) => {
+                                errors.push(format!("{}: {err}", obj.name));
+                                continue;
+                            }
+                        }
+                    }
+                    let plugin = cs_plugins.get(&path).expect("just inserted");
+                    let id = plugin.create(&runtime, object);
+                    Ok(Host::Cs { id })
+                }
                 Some(ext) => Err(format!("no script host for .{ext}")),
                 None => Err("script path has no extension".to_owned()),
             };
@@ -98,6 +118,7 @@ impl ScriptEngine {
             runtime,
             instances,
             plugins,
+            cs_plugins,
             errors,
         };
         engine.start_all();
@@ -111,6 +132,12 @@ impl ScriptEngine {
                 Host::Lua(lua) => lua.start(),
                 Host::Rust { id } => {
                     if let Some(plugin) = self.plugins.get(&instance.path) {
+                        plugin.start(&runtime, *id, instance.object);
+                    }
+                    Ok(())
+                }
+                Host::Cs { id } => {
+                    if let Some(plugin) = self.cs_plugins.get(&instance.path) {
                         plugin.start(&runtime, *id, instance.object);
                     }
                     Ok(())
@@ -155,6 +182,37 @@ impl ScriptEngine {
         self.plugins.insert(path.clone(), new_plugin);
     }
 
+    fn reload_cs_plugin(&mut self, path: &PathBuf) {
+        let Some(old) = self.cs_plugins.remove(path) else {
+            return;
+        };
+        for instance in &self.instances {
+            if &instance.path == path
+                && let Host::Cs { id } = instance.host
+            {
+                old.destroy(id);
+            }
+        }
+        let new_plugin = match CsPlugin::load(path) {
+            Ok(plugin) => plugin,
+            Err(err) => {
+                self.errors.push(format!("{}: {err}", path.display()));
+                return;
+            }
+        };
+        let runtime = self.runtime.clone();
+        for instance in &mut self.instances {
+            if &instance.path != path {
+                continue;
+            }
+            if let Host::Cs { id } = &mut instance.host {
+                *id = new_plugin.create(&runtime, instance.object);
+                new_plugin.start(&runtime, *id, instance.object);
+            }
+        }
+        self.cs_plugins.insert(path.clone(), new_plugin);
+    }
+
     /// Advances the runtime clock and runs every behaviour's Update, reloading changed scripts.
     pub fn update(&mut self, dt: f32) {
         self.runtime.step(dt);
@@ -168,6 +226,15 @@ impl ScriptEngine {
         for path in stale_plugins {
             self.reload_plugin(&path);
         }
+        let stale_cs: Vec<PathBuf> = self
+            .cs_plugins
+            .iter()
+            .filter(|(_, plugin)| plugin.changed())
+            .map(|(path, _)| path.clone())
+            .collect();
+        for path in stale_cs {
+            self.reload_cs_plugin(&path);
+        }
 
         let runtime = self.runtime.clone();
         for index in 0..self.instances.len() {
@@ -177,7 +244,7 @@ impl ScriptEngine {
                 let object = self.instances[index].object;
                 let reloaded = match &mut self.instances[index].host {
                     Host::Lua(lua) => lua.reload(&runtime, object),
-                    Host::Rust { .. } => Ok(()),
+                    Host::Rust { .. } | Host::Cs { .. } => Ok(()),
                 };
                 if let Err(err) = reloaded {
                     let msg = format!(
@@ -194,6 +261,12 @@ impl ScriptEngine {
                 Host::Lua(lua) => lua.update(&runtime),
                 Host::Rust { id } => {
                     if let Some(plugin) = self.plugins.get(&self.instances[index].path) {
+                        plugin.update(&runtime, *id, self.instances[index].object, dt);
+                    }
+                    Ok(())
+                }
+                Host::Cs { id } => {
+                    if let Some(plugin) = self.cs_plugins.get(&self.instances[index].path) {
                         plugin.update(&runtime, *id, self.instances[index].object, dt);
                     }
                     Ok(())

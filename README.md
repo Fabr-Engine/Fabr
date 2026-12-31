@@ -17,17 +17,20 @@ Requires Rust 1.96 or newer and a Vulkan or DX12 capable GPU.
 
 ## Status
 
-Milestone 4 (in progress): scripting — shared op table, Lua host, Rust cdylib gameplay plugins.
+Milestone 4: scripting — one shared op table with Lua, C# and Rust hosts.
 
 - `fabr_script`: one op table (`Op` codes + `Value`) executed against the runtime `World`
   (`FindObject`, transform get/set/translate/rotate, name, destroy, `Time`, `Debug.Log`);
   Lua 5.4 host (mlua) with a Unity-shaped SDK (`GameObject.Find`, `transform.position`,
   `transform:Rotate`, `Time.deltaTime`, `Debug.Log`, `Start`/`Update` hooks); Rust cdylib
   host (`libloading`, C ABI `FabrHost` vtable, `Behaviour`/`Context`/`export_behaviour!`,
-  hot reload via mtime + reload copy)
+  hot reload via mtime + reload copy); C# host: compiles `.cs` + embedded `Fabr.Runtime.cs`
+  with Roslyn (`csc.dll`, no MSBuild), loads through `hostfxr` (`HostFxr` runtimeconfig,
+  `UnmanagedCallersOnly` entry points), Unity-shaped `FabrBehaviour`/`GameObject`/`Transform`/
+  `Vector3`/`Time`/`Debug`, hot reload on `.cs` change
 - editor: Script component inspector, Play / Pause / Resume / Stop; play mode runs the
   scripts on a runtime `World` copy and renders it (scene document untouched)
-- sample: `assets/scripts/spin.lua`, `crates/fabr_spin` (Rust gameplay cdylib)
+- sample: `assets/scripts/spin.lua`, `assets/scripts/spin.cs`, `crates/fabr_spin` (Rust cdylib)
 
 Previous milestones:
 
