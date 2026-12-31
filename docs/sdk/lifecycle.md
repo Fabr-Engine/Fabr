@@ -1,0 +1,96 @@
+# Script lifecycle
+
+Every behaviour — Lua (`function Awake() ... end`), C# (`override void Awake()` on
+`FabrBehaviour`), Rust (`Behaviour::awake(&mut self, ctx)`) — gets the same hooks in the same
+order. The engine (`fabr_script::ScriptEngine`) drives them.
+
+| Hook | When | Notes |
+|---|---|---|
+| `Awake` | Once, as soon as the object is active for the first time | All `Awake` hooks of active scripts run before any `Start`. Objects that start inactive wait: they run `Awake` the first frame they are active. |
+| `Start` | Once, after `Awake`, before the first `Update`/`FixedUpdate` | Runs in scene order. |
+| `FixedUpdate` | Every fixed physics step (default 0.02 s) | Physics steps before `FixedUpdate`; `Time.deltaTime` is the fixed step inside the hook. |
+| `Update` | Every frame | `Time.deltaTime` is the frame delta clamped to 0.3333 s (Unity `maximumDeltaTime`). |
+| `OnTriggerEnter(other)` / `OnTriggerExit(other)` | After the physics step that started/ended an overlap | `other` is the other `GameObject`. |
+| `OnDestroy` | When the object is destroyed (`Object.Destroy` or an ancestor destroyed), and on scene unload | The destroyed object already left the world; other objects can still be accessed. |
+
+## Activation
+
+An instance whose object is inactive (`SetActive(false)`, or any ancestor inactive) does not
+run `Awake`, `Start`, `FixedUpdate`, `Update` or trigger hooks. It wakes up the first frame it
+becomes active; deactivating pauses `Update`/`FixedUpdate` without losing state and does not
+re-run `Start`.
+
+## Destroying
+
+`Object.Destroy` removes the object and its descendants immediately from the world and queues
+`OnDestroy` for every script attached to them; the engine flushes the queue at the end of the
+current step (after `FixedUpdate`/trigger dispatch, and after `Update`). Remaining scripts in
+the same frame skip dead objects. `ScriptEngine::shutdown` (also called from `Drop`) runs
+`OnDestroy` for every remaining script, e.g. when the player exits.
+
+## Example
+
+```lua
+function Awake()
+  Debug.Log("awake")
+end
+
+function Start()
+  Debug.Log("start")
+end
+
+function FixedUpdate()
+  -- physics-step logic
+end
+
+function Update()
+  Debug.Log("update " .. Time.deltaTime)
+end
+
+function OnDestroy()
+  Debug.Log("bye")
+end
+```
+
+```csharp
+using Fabr;
+
+public class Lifecycle : FabrBehaviour
+{
+    public override void Awake() { Debug.Log("awake"); }
+    public override void Start() { Debug.Log("start"); }
+    public override void FixedUpdate() { }
+    public override void Update() { Debug.Log("update " + Time.deltaTime); }
+    public override void OnDestroy() { Debug.Log("bye"); }
+}
+```
+
+```rust
+use fabr_script::plugin::{Behaviour, Context};
+use fabr_script::export_behaviour;
+
+struct Lifecycle;
+
+impl Behaviour for Lifecycle {
+    fn new(_ctx: &Context) -> Self { Self }
+    fn awake(&mut self, ctx: &Context) { ctx.log("awake"); }
+    fn start(&mut self, ctx: &Context) { ctx.log("start"); }
+    fn fixed_update(&mut self, _ctx: &Context, _dt: f32) {}
+    fn update(&mut self, ctx: &Context, _dt: f32) { ctx.log("update"); }
+    fn on_destroy(&mut self, ctx: &Context) { ctx.log("bye"); }
+}
+
+export_behaviour!(Lifecycle);
+```
+
+Rust plugin ABI: version 3 (adds `fabr_plugin_awake` and `fabr_plugin_on_destroy`).
+
+Tests: `lua_lifecycle_awake_start_fixed_update_update_ondestroy`,
+`lua_inactive_object_awakes_when_activated`, `csharp_lifecycle_awake_update_ondestroy` in
+`crates/fabr_script/src/lib.rs`.
+
+Divergences from Unity: `OnEnable`, `OnDisable`, `LateUpdate`, `OnTriggerStay`,
+`OnCollisionEnter/Exit/Stay`, coroutines and `Invoke` are not implemented. `Object.Destroy`
+removes the object immediately instead of end-of-frame; `OnDestroy` still runs at the end of
+the step. Hot reload restarts the behaviour (`Awake` is not re-run, `Start` is called on the
+fresh instance).

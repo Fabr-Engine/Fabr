@@ -51,8 +51,18 @@ impl LuaBehaviour {
         })
     }
 
+    /// Unity: `Awake`.
+    pub fn awake(&self) -> Result<(), String> {
+        call_hook(&self.lua, "Awake", ()).map_err(|e| format!("{}: {e}", self.path.display()))
+    }
+
     pub fn start(&self) -> Result<(), String> {
         call_hook(&self.lua, "Start", ()).map_err(|e| format!("{}: {e}", self.path.display()))
+    }
+
+    /// Unity: `OnDestroy`.
+    pub fn on_destroy(&self) -> Result<(), String> {
+        call_hook(&self.lua, "OnDestroy", ()).map_err(|e| format!("{}: {e}", self.path.display()))
     }
 
     pub fn update(&self, runtime: &Runtime) -> Result<(), String> {

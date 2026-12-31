@@ -774,4 +774,160 @@ public class Hierarchy : FabrBehaviour
         assert!(logs.contains(&"cs active False".to_owned()), "{logs:?}");
         let _ = std::fs::remove_file(&path);
     }
+    #[test]
+    fn lua_lifecycle_awake_start_fixed_update_update_ondestroy() {
+        let path = temp_script(
+            "lifecycle.lua",
+            r#"
+local destroyed = false
+function Awake() Debug.Log("awake") end
+function Start() Debug.Log("start") end
+function FixedUpdate() Debug.Log("fixed") end
+function Update()
+  Debug.Log("update")
+  if not destroyed then
+    destroyed = true
+    Object.Destroy(gameObject)
+  end
+end
+function OnDestroy() Debug.Log("ondestroy") end
+"#,
+        );
+        let scene = scripted_scene(&path);
+        let mut engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert_eq!(
+            &logs[..2],
+            &["awake".to_owned(), "start".to_owned()],
+            "{logs:?}"
+        );
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert!(
+            logs.iter().filter(|l| *l == "fixed").count() >= 2,
+            "{logs:?}"
+        );
+        let pos_update = logs.iter().position(|l| l == "update").unwrap();
+        let pos_fixed = logs.iter().position(|l| l == "fixed").unwrap();
+        assert!(
+            pos_fixed < pos_update,
+            "FixedUpdate runs before Update: {logs:?}"
+        );
+        assert_eq!(
+            logs.last().map(String::as_str),
+            Some("ondestroy"),
+            "{logs:?}"
+        );
+        assert_eq!(engine.script_count(), 0, "destroyed script is dropped");
+        let len = engine.logs().len();
+        engine.update(0.05);
+        assert_eq!(engine.logs().len(), len, "no Update after OnDestroy");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn lua_inactive_object_awakes_when_activated() {
+        let path = temp_script(
+            "inactive.lua",
+            r#"
+function Awake() Debug.Log("awake") end
+function Start() Debug.Log("start") end
+function Update() Debug.Log("update") end
+"#,
+        );
+        let mut scene = scripted_scene(&path);
+        let id = scene.objects[0].id;
+        scene.object_mut(id).unwrap().active = false;
+        let mut engine = ScriptEngine::new(&scene);
+        assert!(engine.logs().is_empty(), "{:?}", engine.logs());
+        engine.update(0.05);
+        assert!(engine.logs().is_empty(), "inactive scripts do not run");
+        let handle = engine
+            .world()
+            .objects()
+            .find(|(_, o)| o.name == "Cube")
+            .map(|(h, _)| h.bits())
+            .unwrap();
+        engine
+            .runtime()
+            .execute(Op::SetActive, &[Value::Handle(handle), Value::Bool(true)])
+            .unwrap();
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert_eq!(
+            &logs[..3],
+            &["awake".to_owned(), "start".to_owned(), "update".to_owned()],
+            "{logs:?}"
+        );
+        engine
+            .runtime()
+            .execute(Op::SetActive, &[Value::Handle(handle), Value::Bool(false)])
+            .unwrap();
+        let len = engine.logs().len();
+        engine.update(0.05);
+        assert_eq!(
+            engine.logs().len(),
+            len,
+            "deactivated script stops updating"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn csharp_lifecycle_awake_update_ondestroy() {
+        let path = temp_script(
+            "Lifecycle.cs",
+            r#"
+using Fabr;
+
+public class Lifecycle : FabrBehaviour
+{
+    private bool destroyed;
+
+    public override void Awake() { Debug.Log("cs awake"); }
+
+    public override void Start() { Debug.Log("cs start"); }
+
+    public override void FixedUpdate() { }
+
+    public override void Update()
+    {
+        Debug.Log("cs update");
+        if (!destroyed)
+        {
+            destroyed = true;
+            Object.Destroy(gameObject);
+        }
+    }
+
+    public override void OnDestroy() { Debug.Log("cs ondestroy"); }
+}
+"#,
+        );
+        let scene = scripted_scene(&path);
+        let mut engine = ScriptEngine::new(&scene);
+        if engine.errors().iter().any(|e| e.contains("dotnet")) {
+            let _ = std::fs::remove_file(&path);
+            eprintln!("skipping C# test: dotnet unavailable");
+            return;
+        }
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert_eq!(
+            &logs[..2],
+            &["cs awake".to_owned(), "cs start".to_owned()],
+            "{logs:?}"
+        );
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert!(logs.contains(&"cs update".to_owned()), "{logs:?}");
+        assert_eq!(
+            logs.last().map(String::as_str),
+            Some("cs ondestroy"),
+            "{logs:?}"
+        );
+        assert_eq!(engine.script_count(), 0);
+        let _ = std::fs::remove_file(&path);
+    }
 }

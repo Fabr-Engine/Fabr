@@ -7,7 +7,7 @@ use fabr_math::{Quat, Vec3};
 use crate::runtime::Op;
 use crate::value::Value;
 
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 
 pub const KIND_NIL: u32 = 0;
 pub const KIND_BOOL: u32 = 1;
@@ -62,7 +62,11 @@ pub trait Behaviour: Send + 'static {
     fn new(ctx: &Context<'_>) -> Self
     where
         Self: Sized;
+    /// Unity: `Awake`, called once before `Start` while the object is active.
+    fn awake(&mut self, _ctx: &Context<'_>) {}
     fn start(&mut self, _ctx: &Context<'_>) {}
+    /// Unity: `OnDestroy`, called when the object is destroyed.
+    fn on_destroy(&mut self, _ctx: &Context<'_>) {}
     /// Unity: `FixedUpdate`, called on the physics fixed timestep.
     fn fixed_update(&mut self, _ctx: &Context<'_>, _dt: f32) {}
     fn update(&mut self, ctx: &Context<'_>, dt: f32);
@@ -580,6 +584,32 @@ macro_rules! export_behaviour {
             let id = list.len() as u64;
             list.push(Some(Box::new(behaviour)));
             id
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn fabr_plugin_awake(
+            id: u64,
+            host: *const $crate::plugin::FabrHost,
+            object: u64,
+        ) {
+            let ctx = unsafe { $crate::plugin::Context::from_raw(host, object) };
+            let mut list = __FABR_INSTANCES.lock().unwrap();
+            if let Some(Some(behaviour)) = list.get_mut(id as usize) {
+                behaviour.awake(&ctx);
+            }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn fabr_plugin_on_destroy(
+            id: u64,
+            host: *const $crate::plugin::FabrHost,
+            object: u64,
+        ) {
+            let ctx = unsafe { $crate::plugin::Context::from_raw(host, object) };
+            let mut list = __FABR_INSTANCES.lock().unwrap();
+            if let Some(Some(behaviour)) = list.get_mut(id as usize) {
+                behaviour.on_destroy(&ctx);
+            }
         }
 
         #[unsafe(no_mangle)]

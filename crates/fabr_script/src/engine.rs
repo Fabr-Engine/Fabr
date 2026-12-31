@@ -4,9 +4,10 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use fabr_core::Handle;
 use fabr_physics::{PhysicsWorld, TriggerEvent, TriggerKind};
 use fabr_scene::{Scene, ScriptComponent};
-use fabr_world::World;
+use fabr_world::{World, WorldObject};
 
 use crate::csharp_host::CsPlugin;
 #[cfg(feature = "lua")]
@@ -34,6 +35,8 @@ struct Instance {
     path: PathBuf,
     host: Host,
     error: Option<String>,
+    awake: bool,
+    started: bool,
 }
 
 pub struct ScriptEngine {
@@ -137,6 +140,8 @@ impl ScriptEngine {
                     path,
                     host,
                     error: None,
+                    awake: false,
+                    started: false,
                 }),
                 Err(err) => {
                     let msg = format!("{} [{}]: {err}", obj.name, path.display());
@@ -154,7 +159,7 @@ impl ScriptEngine {
             accumulator: 0.0,
             errors,
         };
-        engine.start_all();
+        engine.refresh_lifecycle();
         engine.auto_play_audio();
         engine
     }
@@ -179,32 +184,168 @@ impl ScriptEngine {
         }
     }
 
-    fn start_all(&mut self) {
+    fn is_alive(&self, object: u64) -> bool {
+        let h = Handle::<WorldObject>::from_bits(object);
+        self.runtime.with_state(|s| s.world.object(h).is_some())
+    }
+
+    fn is_active_in_hierarchy(&self, object: u64) -> bool {
+        let h = Handle::<WorldObject>::from_bits(object);
+        self.runtime.with_state(|s| {
+            s.world
+                .object(h)
+                .is_some_and(|o| s.world.hierarchy_active(o))
+        })
+    }
+
+    /// Calls `Awake` and then `Start` for instances whose object is active and has not run
+    /// them yet. Objects that start inactive wake up the first frame they become active.
+    fn refresh_lifecycle(&mut self) {
+        let active: Vec<bool> = (0..self.instances.len())
+            .map(|i| self.is_active_in_hierarchy(self.instances[i].object))
+            .collect();
+        let to_awake: Vec<usize> = active
+            .iter()
+            .enumerate()
+            .filter(|&(i, &is_active)| is_active && !self.instances[i].awake)
+            .map(|(i, _)| i)
+            .collect();
+        for index in to_awake {
+            self.instances[index].awake = true;
+            self.call_awake(index);
+        }
+        let to_start: Vec<usize> = active
+            .iter()
+            .enumerate()
+            .filter(|&(i, &is_active)| is_active && !self.instances[i].started)
+            .map(|(i, _)| i)
+            .collect();
+        for index in to_start {
+            self.instances[index].started = true;
+            self.call_start(index);
+        }
+    }
+
+    fn call_awake(&mut self, index: usize) {
         let runtime = self.runtime.clone();
-        for instance in &mut self.instances {
-            let result: Result<(), String> = match &instance.host {
+        let object = self.instances[index].object;
+        let result: Result<(), String> = match &self.instances[index].host {
+            #[cfg(feature = "lua")]
+            Host::Lua(lua) => lua.awake(),
+            #[cfg(feature = "rust")]
+            Host::Rust { id } => {
+                if let Some(plugin) = self.plugins.get(&self.instances[index].path) {
+                    plugin.awake(&runtime, *id, object);
+                }
+                Ok(())
+            }
+            Host::Cs { id } => {
+                if let Some(plugin) = self.cs_plugins.get(&self.instances[index].path) {
+                    plugin.awake(&runtime, *id, object);
+                }
+                Ok(())
+            }
+        };
+        if let Err(err) = result {
+            self.record_error(index, err);
+        }
+    }
+
+    fn call_start(&mut self, index: usize) {
+        let runtime = self.runtime.clone();
+        let object = self.instances[index].object;
+        let result: Result<(), String> = match &self.instances[index].host {
+            #[cfg(feature = "lua")]
+            Host::Lua(lua) => lua.start(),
+            #[cfg(feature = "rust")]
+            Host::Rust { id } => {
+                if let Some(plugin) = self.plugins.get(&self.instances[index].path) {
+                    plugin.start(&runtime, *id, object);
+                }
+                Ok(())
+            }
+            Host::Cs { id } => {
+                if let Some(plugin) = self.cs_plugins.get(&self.instances[index].path) {
+                    plugin.start(&runtime, *id, object);
+                }
+                Ok(())
+            }
+        };
+        if let Err(err) = result {
+            self.record_error(index, err);
+        }
+    }
+
+    /// Runs `OnDestroy` for instances whose objects were destroyed since the last call and
+    /// drops them from the engine.
+    fn flush_destroyed(&mut self) {
+        let destroyed = self.runtime.take_destroyed();
+        if destroyed.is_empty() {
+            return;
+        }
+        let mut index = 0;
+        while index < self.instances.len() {
+            if !destroyed.contains(&self.instances[index].object) {
+                index += 1;
+                continue;
+            }
+            let runtime = self.runtime.clone();
+            let object = self.instances[index].object;
+            let result: Result<(), String> = match &self.instances[index].host {
                 #[cfg(feature = "lua")]
-                Host::Lua(lua) => lua.start(),
+                Host::Lua(lua) => lua.on_destroy(),
                 #[cfg(feature = "rust")]
                 Host::Rust { id } => {
-                    if let Some(plugin) = self.plugins.get(&instance.path) {
-                        plugin.start(&runtime, *id, instance.object);
+                    if let Some(plugin) = self.plugins.get(&self.instances[index].path) {
+                        plugin.on_destroy(&runtime, *id, object);
+                        plugin.destroy(*id);
                     }
                     Ok(())
                 }
                 Host::Cs { id } => {
-                    if let Some(plugin) = self.cs_plugins.get(&instance.path) {
-                        plugin.start(&runtime, *id, instance.object);
+                    if let Some(plugin) = self.cs_plugins.get(&self.instances[index].path) {
+                        plugin.on_destroy(&runtime, *id, object);
+                        plugin.destroy(*id);
                     }
                     Ok(())
                 }
             };
             if let Err(err) = result {
-                let msg = format!("{} [{}]: {err}", instance.name, instance.path.display());
-                instance.error = Some(msg.clone());
-                self.errors.push(msg);
+                self.record_error(index, err);
+            }
+            self.instances.remove(index);
+        }
+    }
+
+    /// Runs `OnDestroy` for every remaining script (scene unload). Called on drop.
+    pub fn shutdown(&mut self) {
+        let runtime = self.runtime.clone();
+        for index in (0..self.instances.len()).rev() {
+            let object = self.instances[index].object;
+            let result: Result<(), String> = match &self.instances[index].host {
+                #[cfg(feature = "lua")]
+                Host::Lua(lua) => lua.on_destroy(),
+                #[cfg(feature = "rust")]
+                Host::Rust { id } => {
+                    if let Some(plugin) = self.plugins.get(&self.instances[index].path) {
+                        plugin.on_destroy(&runtime, *id, object);
+                        plugin.destroy(*id);
+                    }
+                    Ok(())
+                }
+                Host::Cs { id } => {
+                    if let Some(plugin) = self.cs_plugins.get(&self.instances[index].path) {
+                        plugin.on_destroy(&runtime, *id, object);
+                        plugin.destroy(*id);
+                    }
+                    Ok(())
+                }
+            };
+            if let Err(err) = result {
+                self.record_error(index, err);
             }
         }
+        self.instances.clear();
     }
 
     #[cfg(feature = "rust")]
@@ -284,6 +425,10 @@ impl ScriptEngine {
     fn run_fixed_update(&mut self, fixed_dt: f32) {
         let runtime = self.runtime.clone();
         for index in 0..self.instances.len() {
+            let object = self.instances[index].object;
+            if !self.is_alive(object) || !self.is_active_in_hierarchy(object) {
+                continue;
+            }
             let result: Result<(), String> = match &self.instances[index].host {
                 #[cfg(feature = "lua")]
                 Host::Lua(lua) => lua.fixed_update(&runtime),
@@ -383,6 +528,10 @@ impl ScriptEngine {
 
         let runtime = self.runtime.clone();
         for index in 0..self.instances.len() {
+            let object = self.instances[index].object;
+            if !self.is_alive(object) || !self.is_active_in_hierarchy(object) {
+                continue;
+            }
             #[cfg(feature = "lua")]
             if let Host::Lua(lua) = &self.instances[index].host
                 && lua.changed()
@@ -426,6 +575,7 @@ impl ScriptEngine {
     /// Advances the frame clock, runs physics on the fixed timestep (`FixedUpdate` + trigger
     /// events) and then runs Update hooks, reloading changed scripts.
     pub fn update(&mut self, dt: f32) {
+        self.refresh_lifecycle();
         // Unity: Time.maximumDeltaTime defaults to 0.3333 s.
         let frame_dt = dt.clamp(0.0, 1.0 / 3.0);
         self.runtime.step(frame_dt);
@@ -438,9 +588,11 @@ impl ScriptEngine {
             let events = runtime.with_state(|s| self.physics.step(&mut s.world, fixed_dt));
             self.run_fixed_update(fixed_dt);
             self.dispatch_triggers(&events);
+            self.flush_destroyed();
         }
         runtime.with_state(|s| s.delta_time = frame_dt);
         self.run_update_hooks(frame_dt);
+        self.flush_destroyed();
     }
 
     pub fn physics(&self) -> &PhysicsWorld {
@@ -484,5 +636,11 @@ impl ScriptEngine {
 
     pub fn script_count(&self) -> usize {
         self.instances.len()
+    }
+}
+
+impl Drop for ScriptEngine {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }

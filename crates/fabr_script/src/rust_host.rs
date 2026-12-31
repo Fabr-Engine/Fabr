@@ -31,6 +31,8 @@ pub struct RustPlugin {
     modified: Option<SystemTime>,
     _lib: Library,
     create: CreateFn,
+    awake: StartFn,
+    on_destroy: StartFn,
     start: StartFn,
     fixed_update: UpdateFn,
     update: UpdateFn,
@@ -64,6 +66,12 @@ impl RustPlugin {
             let create = *lib
                 .get::<CreateFn>(b"fabr_plugin_create\0")
                 .map_err(|e| format!("{}: missing fabr_plugin_create: {e}", path.display()))?;
+            let awake = *lib
+                .get::<StartFn>(b"fabr_plugin_awake\0")
+                .map_err(|e| format!("{}: missing fabr_plugin_awake: {e}", path.display()))?;
+            let on_destroy = *lib
+                .get::<StartFn>(b"fabr_plugin_on_destroy\0")
+                .map_err(|e| format!("{}: missing fabr_plugin_on_destroy: {e}", path.display()))?;
             let start = *lib
                 .get::<StartFn>(b"fabr_plugin_start\0")
                 .map_err(|e| format!("{}: missing fabr_plugin_start: {e}", path.display()))?;
@@ -87,6 +95,8 @@ impl RustPlugin {
                 modified,
                 _lib: lib,
                 create,
+                awake,
+                on_destroy,
                 start,
                 fixed_update,
                 update,
@@ -103,6 +113,24 @@ impl RustPlugin {
         };
         let host = make_host(&data);
         unsafe { (self.create)(&host, object) }
+    }
+
+    pub fn awake(&self, runtime: &Runtime, id: u64, object: u64) {
+        let data = HostData {
+            runtime: runtime.clone(),
+            out_str: RefCell::new(Vec::new()),
+        };
+        let host = make_host(&data);
+        unsafe { (self.awake)(id, &host, object) };
+    }
+
+    pub fn on_destroy(&self, runtime: &Runtime, id: u64, object: u64) {
+        let data = HostData {
+            runtime: runtime.clone(),
+            out_str: RefCell::new(Vec::new()),
+        };
+        let host = make_host(&data);
+        unsafe { (self.on_destroy)(id, &host, object) };
     }
 
     pub fn start(&self, runtime: &Runtime, id: u64, object: u64) {

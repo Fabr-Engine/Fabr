@@ -18,6 +18,7 @@ static NEXT_BUILD: AtomicU64 = AtomicU64::new(1);
 
 type CsCreateFn = unsafe extern "C" fn(*const FabrHost, u64) -> i64;
 type CsStartFn = unsafe extern "C" fn(i64, *const FabrHost, u64);
+type CsHookFn = unsafe extern "C" fn(i64, *const FabrHost, u64);
 type CsUpdateFn = unsafe extern "C" fn(i64, *const FabrHost, u64, f32);
 type CsTriggerFn = unsafe extern "C" fn(i64, *const FabrHost, u64, u64, i32);
 type CsDestroyFn = extern "C" fn(i64);
@@ -173,6 +174,8 @@ pub struct CsPlugin {
     out_dir: PathBuf,
     _hostfxr: Library,
     create: CsCreateFn,
+    awake: CsHookFn,
+    on_destroy: CsHookFn,
     start: CsStartFn,
     fixed_update: CsUpdateFn,
     update: CsUpdateFn,
@@ -192,7 +195,7 @@ impl CsPlugin {
 
         let hostfxr =
             unsafe { Library::new(&dotnet.hostfxr) }.map_err(|e| format!("load hostfxr: {e}"))?;
-        let (create, start, fixed_update, update, trigger, destroy) = unsafe {
+        let (create, awake, on_destroy, start, fixed_update, update, trigger, destroy) = unsafe {
             let init = *hostfxr
                 .get::<HostfxrInitFn>(b"hostfxr_initialize_for_runtime_config\0")
                 .map_err(|e| format!("hostfxr init symbol: {e}"))?;
@@ -243,12 +246,23 @@ impl CsPlugin {
                 Ok(fnptr)
             };
             let create: CsCreateFn = std::mem::transmute(resolve("Create")?);
+            let awake: CsHookFn = std::mem::transmute(resolve("Awake")?);
+            let on_destroy: CsHookFn = std::mem::transmute(resolve("OnDestroy")?);
             let start: CsStartFn = std::mem::transmute(resolve("Start")?);
             let fixed_update: CsUpdateFn = std::mem::transmute(resolve("FixedUpdate")?);
             let update: CsUpdateFn = std::mem::transmute(resolve("Update")?);
             let trigger: CsTriggerFn = std::mem::transmute(resolve("Trigger")?);
             let destroy: CsDestroyFn = std::mem::transmute(resolve("Destroy")?);
-            (create, start, fixed_update, update, trigger, destroy)
+            (
+                create,
+                awake,
+                on_destroy,
+                start,
+                fixed_update,
+                update,
+                trigger,
+                destroy,
+            )
         };
         Ok(Self {
             path: script.to_owned(),
@@ -256,6 +270,8 @@ impl CsPlugin {
             out_dir,
             _hostfxr: hostfxr,
             create,
+            awake,
+            on_destroy,
             start,
             fixed_update,
             update,
@@ -271,6 +287,24 @@ impl CsPlugin {
         };
         let host = make_host(&data);
         unsafe { (self.create)(&host, object) }
+    }
+
+    pub fn awake(&self, runtime: &Runtime, id: i64, object: u64) {
+        let data = HostData {
+            runtime: runtime.clone(),
+            out_str: RefCell::new(Vec::new()),
+        };
+        let host = make_host(&data);
+        unsafe { (self.awake)(id, &host, object) };
+    }
+
+    pub fn on_destroy(&self, runtime: &Runtime, id: i64, object: u64) {
+        let data = HostData {
+            runtime: runtime.clone(),
+            out_str: RefCell::new(Vec::new()),
+        };
+        let host = make_host(&data);
+        unsafe { (self.on_destroy)(id, &host, object) };
     }
 
     pub fn start(&self, runtime: &Runtime, id: i64, object: u64) {

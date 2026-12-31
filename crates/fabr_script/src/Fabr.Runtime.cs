@@ -306,6 +306,8 @@ namespace Fabr
 
         public Transform transform => __go.transform;
 
+        public virtual void Awake() { }
+
         public virtual void Start() { }
 
         public virtual void FixedUpdate() { }
@@ -315,6 +317,8 @@ namespace Fabr
         public virtual void OnTriggerEnter(GameObject other) { }
 
         public virtual void OnTriggerExit(GameObject other) { }
+
+        public virtual void OnDestroy() { }
     }
 
     public static class Object
@@ -685,6 +689,28 @@ namespace Fabr
             long id = nextId++;
             Instances[id] = behaviour;
             return id;
+        }
+
+        [UnmanagedCallersOnly]
+        public static void Awake(long id, IntPtr host, ulong objectHandle)
+        {
+            if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+            {
+                return;
+            }
+            Bind(host);
+            behaviour.Awake();
+        }
+
+        [UnmanagedCallersOnly]
+        public static void OnDestroy(long id, IntPtr host, ulong objectHandle)
+        {
+            if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+            {
+                return;
+            }
+            Bind(host);
+            behaviour.OnDestroy();
         }
 
         [UnmanagedCallersOnly]

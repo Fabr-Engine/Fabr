@@ -552,6 +552,22 @@ impl World {
         true
     }
 
+    /// The handle and all of its descendants (breadth first).
+    pub fn subtree(&self, handle: Handle<WorldObject>) -> Vec<Handle<WorldObject>> {
+        let mut out = vec![handle];
+        let mut i = 0;
+        while i < out.len() {
+            let parent = out[i];
+            for (child, obj) in self.objects.iter() {
+                if obj.parent == Some(parent) && !out.contains(&child) {
+                    out.push(child);
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+
     /// Unity: `Transform.childCount`.
     pub fn child_count(&self, handle: Handle<WorldObject>) -> usize {
         self.objects

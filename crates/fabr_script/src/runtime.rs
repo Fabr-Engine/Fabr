@@ -120,6 +120,7 @@ pub struct RuntimeState {
     pub delta_time: f32,
     pub logs: Vec<String>,
     pub audio: Arc<Mutex<Mixer>>,
+    pub destroyed: Vec<u64>,
 }
 
 impl RuntimeState {
@@ -289,6 +290,9 @@ impl RuntimeState {
             Op::Destroy => {
                 let handle = self.arg_handle(args, 0)?;
                 let h = self.object(handle)?;
+                for dead in self.world.subtree(h) {
+                    self.destroyed.push(dead.bits());
+                }
                 self.world.destroy(h);
                 Ok(Value::Nil)
             }
@@ -654,6 +658,7 @@ impl Runtime {
                 delta_time: 0.0,
                 logs: Vec::new(),
                 audio: Arc::new(Mutex::new(Mixer::default())),
+                destroyed: Vec::new(),
             })),
         }
     }
@@ -706,6 +711,11 @@ impl Runtime {
 
     pub fn logs(&self) -> Vec<String> {
         self.state.borrow().logs.clone()
+    }
+
+    /// Handles destroyed since the last call (the object and its descendants).
+    pub fn take_destroyed(&self) -> Vec<u64> {
+        std::mem::take(&mut self.state.borrow_mut().destroyed)
     }
 
     pub fn take_logs(&self) -> Vec<String> {

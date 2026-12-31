@@ -37,3 +37,19 @@ Real Wayland display, vsync off, MAILBOX, 200 frames (1M) / 300 frames (10k), in
 - Benchmark fixtures in `/tmp/opencode` were missing after a reboot; regenerated with
   `target/release/gen` (100x100x100, eye 160/130/210) and `fabr_scene_gen 20x20x25`, cooked
   with `fabr_build --no-player`, then copied the release `fabr_player`.
+
+## Step 2 — Awake, Start, Update, FixedUpdate, OnDestroy
+
+- `ScriptEngine`: active-gated lifecycle (`refresh_lifecycle` runs all `Awake` then all `Start`
+  for active instances; inactive objects wait for activation), `flush_destroyed` runs
+  `OnDestroy` and drops instances, `shutdown` + `Drop` call `OnDestroy` for the rest.
+  `FixedUpdate`, triggers and `Update` skip dead/inactive instances.
+- `fabr_world::subtree`; `RuntimeState.destroyed` queue filled by `Op::Destroy` (subtree).
+- Hosts: Lua `Awake`/`OnDestroy` hooks; C# `FabrBehaviour.Awake/OnDestroy` +
+  `ScriptHost.Awake/OnDestroy` entry points; Rust plugin ABI v3 (`fabr_plugin_awake`,
+  `fabr_plugin_on_destroy`, `Behaviour::awake/on_destroy`).
+- Tests: `lua_lifecycle_awake_start_fixed_update_update_ondestroy`,
+  `lua_inactive_object_awakes_when_activated`, `csharp_lifecycle_awake_update_ondestroy`.
+- Docs: `docs/sdk/lifecycle.md`; API coverage updated.
+- Benchmarks: **10k 0.791 ms** (prev 0.822), **1M 14.59 ms** (prev 14.61). No regression.
+- Workspace: 76 tests pass, clippy/fmt clean.

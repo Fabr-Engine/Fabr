@@ -23,11 +23,11 @@ the Notes column.
 
 | Area | Status | Notes |
 |---|---|---|
-| `Awake` | missing | |
-| `Start` | done | |
-| `Update` | done | `Time.deltaTime` is clamped to 0.3333 s (Unity `maximumDeltaTime`). |
-| `FixedUpdate` | done | Fixed 0.02 s step, physics stepped before `FixedUpdate`. |
-| `OnDestroy` | missing | |
+| `Awake` | done | All `Awake` hooks run before any `Start`; inactive objects wake on first activation. Docs: `docs/sdk/lifecycle.md`. |
+| `Start` | done | Runs after `Awake`, before the first frame hooks. |
+| `Update` | done | `Time.deltaTime` is clamped to 0.3333 s; skipped while the object is inactive. |
+| `FixedUpdate` | done | Fixed 0.02 s step, physics stepped before `FixedUpdate`; skipped while inactive. |
+| `OnDestroy` | done | Called for scripts on objects removed by `Object.Destroy` (including children) and on scene unload. Lua, C#, Rust. |
 | `OnEnable` / `OnDisable` | missing | |
 | `LateUpdate` | missing | |
 | `OnTriggerEnter` / `OnTriggerExit` | done | Argument is the other `GameObject`. |
