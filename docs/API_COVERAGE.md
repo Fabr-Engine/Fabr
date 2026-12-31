@@ -99,8 +99,8 @@ the Notes column.
 |---|---|---|
 | Scene document save/load | done | `.ember` RON text format. |
 | Compact binary scene format | done | `FABRSCN\0` header, `Scene::to_binary`/`from_binary`/`save_binary`; `Scene::load` auto-detects; cooked packages store binary (1M scene 289.7 MB → 94.7 MB, load 7.0 s → 1.26 s). Docs: `docs/sdk/scenes.md`. |
-| `SceneManager` (`LoadScene`, additive, events) | missing | One scene per run. |
-| `DontDestroyOnLoad` | missing | |
+| `SceneManager` (`LoadScene`, additive, events) | partial | `LoadScene(path)`, `LoadSceneAdditive(path)` (path-based, not build index), `DontDestroyOnLoad`; no scene events, async loading or `UnloadScene`. Docs: `docs/sdk/scenes.md`. |
+| `DontDestroyOnLoad` | done | Root objects marked persist across `LoadScene` with their children and script state. |
 | `PlayerPrefs` | missing | |
 | Undo/redo in editor | done | Snapshot undo stack. |
 

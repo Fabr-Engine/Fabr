@@ -236,7 +236,7 @@ pub fn cook(source_root: &Path, scene_path: &Path, out_dir: &Path) -> Result<Coo
     }
     // Prefabs and assets can be loaded by path from scripts, so the whole prefabs/ and
     // assets/ trees are cooked (the scene's own references are already included above).
-    for tree in ["prefabs", "assets"] {
+    for tree in ["prefabs", "assets", "scenes"] {
         copy_tree(source_root, out_dir, tree, &mut files)?;
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));

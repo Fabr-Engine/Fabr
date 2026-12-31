@@ -448,6 +448,28 @@ fn build_lua(runtime: &Runtime) -> mlua::Result<Lua> {
     )?;
     let rt = runtime.clone();
     fabr.set(
+        "load_scene",
+        lua.create_function(
+            move |_, (path, additive): (String, Option<bool>)| -> mlua::Result<bool> {
+                bool_ret(
+                    &rt,
+                    Op::LoadScene,
+                    &[Value::Str(path), Value::Bool(additive.unwrap_or(false))],
+                )
+            },
+        )?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "dont_destroy_on_load",
+        lua.create_function(move |_, h: u64| -> mlua::Result<()> {
+            rt.execute(Op::DontDestroyOnLoad, &[Value::Handle(h)])
+                .map_err(rt_err)?;
+            Ok(())
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
         "set_script",
         lua.create_function(move |_, (h, path): (u64, String)| -> mlua::Result<bool> {
             bool_ret(&rt, Op::SetScript, &[Value::Handle(h), Value::Str(path)])

@@ -1121,6 +1121,21 @@ namespace Fabr
                 Native.Destroy(obj.handle);
             }
         }
+
+        public static void DontDestroyOnLoad(GameObject obj)
+        {
+            if (obj != null)
+            {
+                Native.DontDestroy(obj.handle);
+            }
+        }
+    }
+
+    public static class SceneManager
+    {
+        public static bool LoadScene(string path) => Native.LoadScene(path, false);
+
+        public static bool LoadSceneAdditive(string path) => Native.LoadScene(path, true);
     }
 
     public class RaycastHit
@@ -1345,6 +1360,33 @@ namespace Fabr
                     Marshal.FreeHGlobal(alloc);
                 }
             }
+        }
+
+        internal static bool LoadScene(string path, bool additive)
+        {
+            IntPtr alloc = IntPtr.Zero;
+            try
+            {
+                FabrVal sv = Str(ref alloc, path);
+                FabrVal r = Invoke(105, new[]
+                {
+                    sv,
+                    new FabrVal { kind = 1, num = additive ? 1.0 : 0.0 },
+                });
+                return r.kind == 1 && r.num != 0.0;
+            }
+            finally
+            {
+                if (alloc != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(alloc);
+                }
+            }
+        }
+
+        internal static void DontDestroy(ulong h)
+        {
+            Invoke(106, new[] { new FabrVal { kind = 4, num = h } });
         }
 
         internal static void Destroy(ulong h)

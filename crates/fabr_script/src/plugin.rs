@@ -489,6 +489,22 @@ impl<'a> Context<'a> {
         matches!(self.call(Op::AnyKeyDown, &[]), Ok(Value::Bool(true)))
     }
 
+    /// Unity: `SceneManager.LoadScene` (replace non-persistent objects) or additive load.
+    pub fn load_scene(&self, path: &str, additive: bool) -> bool {
+        matches!(
+            self.call(
+                Op::LoadScene,
+                &[Value::Str(path.to_owned()), Value::Bool(additive)]
+            ),
+            Ok(Value::Bool(true))
+        )
+    }
+
+    /// Unity: `Object.DontDestroyOnLoad`.
+    pub fn dont_destroy_on_load(&self, handle: u64) {
+        let _ = self.call(Op::DontDestroyOnLoad, &[Value::Handle(handle)]);
+    }
+
     /// Attaches (or replaces) a `ScriptComponent` with `path` on the object; the script starts
     /// on the next engine frame (`Awake`, `OnEnable`, `Start`).
     pub fn set_script(&self, handle: u64, path: &str) -> bool {

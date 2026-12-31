@@ -59,7 +59,7 @@ cd /tmp/opencode/collect && ./fabr_player
 ```
 
 `fabr_build` parses the scene, writes `scenes/<name>.ember` in binary form, copies the scene's
-referenced files plus the `assets/` and `prefabs/` trees, writes `game.fabr` (name, scene,
+referenced files plus the `assets/`, `prefabs/` and `scenes/` trees, writes `game.fabr` (name, scene,
 files, runtimes) and builds/copies a `fabr_player` that only includes the script runtimes the
 scene uses (Lua and Rust are cargo features; C# is driven by the external .NET runtime).
 

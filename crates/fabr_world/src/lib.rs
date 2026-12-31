@@ -59,6 +59,8 @@ pub struct WorldObject {
     /// Runtime physics layer (0 by default); queries filter with a bit mask. Not persisted
     /// in scene documents yet.
     pub layer: u32,
+    /// Unity: `Object.DontDestroyOnLoad` — kept when another scene is loaded.
+    pub dont_destroy: bool,
 }
 
 trait Column: Send + Sync {
@@ -223,6 +225,7 @@ impl World {
             parent,
             source: None,
             layer: 0,
+            dont_destroy: false,
         });
         let index = handle.index() as usize;
         for col in self.columns.values_mut() {
@@ -499,6 +502,7 @@ impl World {
             if let Some(new_obj) = self.objects.get_mut(new_handle) {
                 new_obj.active = obj.active;
                 new_obj.layer = obj.layer;
+                new_obj.dont_destroy = obj.dont_destroy;
             }
             let from = original.index() as usize;
             let to = new_handle.index() as usize;
@@ -650,6 +654,101 @@ impl World {
             i += 1;
         }
         out
+    }
+
+    /// Unity: `Object.DontDestroyOnLoad`.
+    pub fn set_dont_destroy(&mut self, handle: Handle<WorldObject>, persist: bool) -> bool {
+        let Some(obj) = self.objects.get_mut(handle) else {
+            return false;
+        };
+        obj.dont_destroy = persist;
+        true
+    }
+
+    pub fn is_dont_destroy(&self, handle: Handle<WorldObject>) -> bool {
+        self.objects.get(handle).is_some_and(|o| o.dont_destroy)
+    }
+
+    /// Adds every object of `scene` to this world (hierarchy and components preserved),
+    /// returning the new handles by scene id. Used by `SceneManager.LoadScene`.
+    pub fn append_scene(&mut self, scene: &Scene) -> HashMap<ObjectId, Handle<WorldObject>> {
+        let mut map: HashMap<ObjectId, Handle<WorldObject>> = HashMap::new();
+        let mut pending: Vec<&fabr_scene::GameObject> = scene.objects.iter().collect();
+        while !pending.is_empty() {
+            let before = pending.len();
+            pending.retain(|obj| {
+                let parent_ready = match obj.parent {
+                    None => true,
+                    Some(p) => map.contains_key(&p),
+                };
+                if !parent_ready {
+                    return true;
+                }
+                let parent = obj.parent.and_then(|p| map.get(&p).copied());
+                let handle = self.create_object(obj.name.clone(), parent);
+                if let Some(w) = self.objects.get_mut(handle) {
+                    w.active = obj.active;
+                    w.source = Some(obj.id);
+                }
+                for component in &obj.components {
+                    self.add_scene_component(handle, component);
+                }
+                map.insert(obj.id, handle);
+                false
+            });
+            if pending.len() == before {
+                for obj in pending.drain(..) {
+                    let handle = self.create_object(obj.name.clone(), None);
+                    if let Some(w) = self.objects.get_mut(handle) {
+                        w.active = obj.active;
+                        w.source = Some(obj.id);
+                    }
+                    for component in &obj.components {
+                        self.add_scene_component(handle, component);
+                    }
+                    map.insert(obj.id, handle);
+                }
+            }
+        }
+        map
+    }
+
+    fn add_scene_component(&mut self, handle: Handle<WorldObject>, component: &SceneComponent) {
+        match component {
+            SceneComponent::Transform(t) => {
+                self.add_component(handle, t.clone());
+            }
+            SceneComponent::MeshRenderer(m) => {
+                self.add_component(handle, m.clone());
+            }
+            SceneComponent::Camera(c) => {
+                self.add_component(handle, c.clone());
+            }
+            SceneComponent::Light(l) => {
+                self.add_component(handle, l.clone());
+            }
+            SceneComponent::Script(s) => {
+                self.add_component(handle, s.clone());
+            }
+            SceneComponent::Rigidbody(r) => {
+                self.add_component(handle, r.clone());
+            }
+            SceneComponent::BoxCollider(c) => {
+                self.add_component(handle, c.clone());
+            }
+            SceneComponent::SphereCollider(c) => {
+                self.add_component(handle, c.clone());
+            }
+            SceneComponent::AudioSource(a) => {
+                self.add_component(handle, a.clone());
+            }
+            SceneComponent::AudioListener(a) => {
+                self.add_component(handle, a.clone());
+            }
+            SceneComponent::SpriteRenderer(s) => {
+                self.add_component(handle, s.clone());
+            }
+        }
     }
 
     /// Sets the runtime physics layer of an object and returns it.

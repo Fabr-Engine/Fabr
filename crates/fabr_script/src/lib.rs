@@ -2935,4 +2935,125 @@ end
         let _ = std::fs::remove_file(&spawner);
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn lua_scene_manager_load_and_additive_with_dont_destroy() {
+        let dir = std::env::temp_dir().join(format!("fabr-script-scenes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script_b = dir.join("b.lua");
+        std::fs::write(
+            &script_b,
+            r#"
+function Awake() Debug.Log("b awake") end
+function Update() Debug.Log("b update") end
+"#,
+        )
+        .unwrap();
+        let mut scene_b = Scene::new("b");
+        let b = scene_b.create_object("B", None);
+        scene_b
+            .object_mut(b)
+            .unwrap()
+            .add_component(Component::Script(ScriptComponent {
+                script: script_b.to_string_lossy().into_owned(),
+            }));
+        let path_b = dir.join("scene_b.ember");
+        scene_b.save(&path_b).unwrap();
+
+        let mut scene_c = Scene::new("c");
+        scene_c.create_object("C", None);
+        let path_c = dir.join("scene_c.ember");
+        scene_c.save(&path_c).unwrap();
+
+        let persist_lua = dir.join("persist.lua");
+        std::fs::write(
+            &persist_lua,
+            format!(
+                r#"
+function Start()
+  Object.DontDestroyOnLoad(gameObject)
+  Debug.Log("persist start")
+end
+function Update()
+  Debug.Log("persist update")
+  if Input.GetKeyDown(KeyCode.P) then
+    SceneManager.LoadSceneAdditive("{}")
+  end
+end
+"#,
+                path_c.display()
+            ),
+        )
+        .unwrap();
+        let switcher_lua = dir.join("switcher.lua");
+        std::fs::write(
+            &switcher_lua,
+            format!(
+                r#"
+function Update()
+  if Input.GetKeyDown(KeyCode.X) then
+    SceneManager.LoadScene("{}")
+  end
+end
+function OnDestroy() Debug.Log("switcher destroy") end
+"#,
+                path_b.display()
+            ),
+        )
+        .unwrap();
+
+        let mut scene_a = Scene::new("a");
+        let persistent = scene_a.create_object("Persistent", None);
+        scene_a
+            .object_mut(persistent)
+            .unwrap()
+            .add_component(Component::Script(ScriptComponent {
+                script: persist_lua.to_string_lossy().into_owned(),
+            }));
+        let switcher = scene_a.create_object("Switcher", None);
+        scene_a
+            .object_mut(switcher)
+            .unwrap()
+            .add_component(Component::Script(ScriptComponent {
+                script: switcher_lua.to_string_lossy().into_owned(),
+            }));
+
+        let mut engine = ScriptEngine::new(&scene_a);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        assert!(engine.logs().contains(&"persist start".to_owned()));
+        engine.update(0.02);
+
+        // SceneManager.LoadScene: non-persistent objects are removed, scene B is added.
+        engine.runtime().input_press(120);
+        engine.update(0.02);
+        let logs = engine.logs();
+        assert!(logs.contains(&"switcher destroy".to_owned()), "{logs:?}");
+        engine.runtime().input_release(120);
+        engine.update(0.02);
+        let logs = engine.logs();
+        assert!(logs.contains(&"b awake".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"b update".to_owned()), "{logs:?}");
+        let world = engine.world();
+        assert!(world.objects().any(|(_, o)| o.name == "Persistent"));
+        assert!(world.objects().any(|(_, o)| o.name == "B"));
+        assert!(
+            !world.objects().any(|(_, o)| o.name == "Switcher"),
+            "non-persistent scene A objects are gone"
+        );
+
+        // SceneManager.LoadSceneAdditive: scene C joins without removing B or Persistent.
+        engine.runtime().input_press(112);
+        engine.update(0.02);
+        engine.update(0.02);
+        let world = engine.world();
+        for name in ["Persistent", "B", "C"] {
+            assert!(
+                world.objects().any(|(_, o)| o.name == name),
+                "missing {name} after additive load"
+            );
+        }
+        let logs = engine.logs();
+        assert!(logs.contains(&"persist update".to_owned()), "{logs:?}");
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

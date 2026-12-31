@@ -50,12 +50,35 @@ assert_eq!(Scene::load(Path::new("out/demo.ember"))?, scene);
 fabr_build scenes/demo.ember out/demo   # cooks out/demo/scenes/demo.ember as binary
 ```
 
-## Not implemented (Unity `SceneManager`)
+## SceneManager and DontDestroyOnLoad
 
-One scene per run; there is no `SceneManager.LoadScene`, additive loading, `DontDestroyOnLoad`
-or `PlayerPrefs`. Scenes are loaded once by the player/editor from `game.fabr`.
+The package ships every scene in the project's `scenes/` directory (the cook step copies the
+directory). At runtime scripts can load another scene by path relative to the package root
+(absolute paths also work):
 
-Tests: `binary_round_trips_every_component`, `binary_round_trips_default_and_empty_scenes`,
-`binary_scene_is_compact_and_auto_detected`, `binary_rejects_truncated_and_corrupt_input` in
-`crates/fabr_scene/src/lib.rs`; `cooked_scene_is_compact_binary` in
-`crates/fabr_build/src/lib.rs`.
+| Unity | Lua | C# | Rust (`Context`) |
+|---|---|---|---|
+| `SceneManager.LoadScene(name)` | `SceneManager.LoadScene(path)` | `SceneManager.LoadScene(path)` | `ctx.load_scene(path, false)` |
+| `SceneManager.LoadScene(name, LoadSceneMode.Additive)` | `SceneManager.LoadSceneAdditive(path)` | `SceneManager.LoadSceneAdditive(path)` | `ctx.load_scene(path, true)` |
+| `Object.DontDestroyOnLoad(target)` | `Object.DontDestroyOnLoad(go)` | `Object.DontDestroyOnLoad(go)` | `ctx.dont_destroy_on_load(handle)` |
+
+- `LoadScene` destroys every root object not marked `DontDestroyOnLoad` (their scripts get
+  `OnDisable`/`OnDestroy`) and then adds the scene's objects, components and scripts to the
+  running world. Persistent roots and their children survive with their script state.
+- `LoadSceneAdditive` leaves existing objects in place and appends the new scene.
+- Newly loaded scripts start on the next engine frame (`Awake`, `OnEnable`, `Start`).
+- Scripts keep running on persistent objects while the new scene loads.
+- No `SceneManager` events (`sceneLoaded`), no scene names/build indices, no async loading and
+  no automatic unloading of additive scenes (`UnloadScene`).
+
+Divergence: `LoadScene` takes a file path (for example `scenes/level2.ember`), not a Unity
+build-settings scene name.
+
+`PlayerPrefs` and `DontDestroyOnLoad` across multiple `LoadScene` calls from the editor are not
+implemented; `LoadScene` is available wherever scripts run (player and editor play mode).
+
+Tests: `lua_scene_manager_load_and_additive_with_dont_destroy` in
+`crates/fabr_script/src/lib.rs`; `binary_round_trips_every_component`,
+`binary_round_trips_default_and_empty_scenes`, `binary_scene_is_compact_and_auto_detected`,
+`binary_rejects_truncated_and_corrupt_input` in `crates/fabr_scene/src/lib.rs`;
+`cooked_scene_is_compact_binary` in `crates/fabr_build/src/lib.rs`.

@@ -285,3 +285,16 @@ Real Wayland display, vsync off, MAILBOX, 200 frames (1M) / 300 frames (10k), in
   next frame, Awake/Start/Update, destroy -> OnDestroy, RemoveComponent("Script") -> OnDestroy);
   prefab world test asserts `ScriptComponent` carried. 113 tests pass, clippy/fmt clean.
 - Docs: prefabs/lifecycle/gameobjects updated.
+
+## Coverage follow-up 8 — SceneManager.LoadScene, additive load, DontDestroyOnLoad
+
+- `fabr_world`: `WorldObject.dont_destroy`, `set_dont_destroy`/`is_dont_destroy`,
+  `World::append_scene(&Scene)` (adds objects/components/hierarchy/scripts to a running world).
+- Ops 105/106: `LoadScene(path, additive)` (destroys non-persistent roots + subtrees via the
+  destroyed queue, then appends the scene; additive skips the destroy) and `DontDestroyOnLoad`.
+- Lua `SceneManager.LoadScene/LoadSceneAdditive`, `Object.DontDestroyOnLoad`; C# `SceneManager`
+  + `Object.DontDestroyOnLoad`; Rust `ctx.load_scene(path, additive)`, `ctx.dont_destroy_on_load`.
+- `fabr_build::cook` copies the whole `scenes/` tree so additional scenes ship in the package.
+- Tests: `lua_scene_manager_load_and_additive_with_dont_destroy`. 114 tests pass, clippy/fmt clean.
+- Docs: scenes.md SceneManager section; API coverage updated (partial: no events/async/unload,
+  path-based not build-index).

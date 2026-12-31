@@ -126,6 +126,8 @@ pub enum Op {
     GetQueryHitNormal = 102,
     GetQueryHitDistance = 103,
     SetScript = 104,
+    LoadScene = 105,
+    DontDestroyOnLoad = 106,
 }
 
 impl Op {
@@ -235,6 +237,8 @@ impl Op {
             102 => Op::GetQueryHitNormal,
             103 => Op::GetQueryHitDistance,
             104 => Op::SetScript,
+            105 => Op::LoadScene,
+            106 => Op::DontDestroyOnLoad,
             _ => return None,
         })
     }
@@ -843,6 +847,37 @@ impl RuntimeState {
                     .axis_raw(&name)
                     .ok_or_else(|| format!("GetAxisRaw: unknown axis {name}"))?;
                 Ok(Value::Num(f64::from(value)))
+            }
+            Op::LoadScene => {
+                let path = self.arg_str(args, 0)?;
+                let additive = self.arg_bool(args, 1, false)?;
+                let scene = fabr_scene::Scene::load(Path::new(&path))?;
+                if !additive {
+                    let roots: Vec<Handle<WorldObject>> = self
+                        .world
+                        .objects()
+                        .filter(|(_, o)| o.parent.is_none() && !o.dont_destroy)
+                        .map(|(h, _)| h)
+                        .collect();
+                    let mut removed = Vec::new();
+                    for root in roots {
+                        for h in self.world.subtree(root) {
+                            self.destroyed.push(h.bits());
+                            removed.push(h);
+                        }
+                    }
+                    for h in removed {
+                        self.world.destroy(h);
+                    }
+                }
+                self.world.append_scene(&scene);
+                Ok(Value::Bool(true))
+            }
+            Op::DontDestroyOnLoad => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                self.world.set_dont_destroy(h, true);
+                Ok(Value::Nil)
             }
             Op::SetScript => {
                 let handle = self.arg_handle(args, 0)?;

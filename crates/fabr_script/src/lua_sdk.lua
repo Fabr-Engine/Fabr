@@ -940,7 +940,18 @@ function Physics.OverlapSphere(center, radius, layerMask)
   return list
 end
 
+SceneManager = {}
+function SceneManager.LoadScene(path)
+  return F.load_scene(path, false)
+end
+function SceneManager.LoadSceneAdditive(path)
+  return F.load_scene(path, true)
+end
+
 Object = {}
+function Object.DontDestroyOnLoad(target)
+  F.dont_destroy_on_load(target._h or target)
+end
 function Object.Instantiate(target, position, rotation)
   local handle = target._h or target
   local h = F.instantiate(handle)
