@@ -133,3 +133,16 @@ Real Wayland display, vsync off, MAILBOX, 200 frames (1M) / 300 frames (10k), in
 - Docs: `docs/sdk/assets.md`; API coverage updated.
 - Benchmarks after step: **10k 0.752 ms** (prev 0.802, -6%), **1M 14.60 ms** (prev 14.58),
   RSS 1M 760 MB (intermediate version with per-handle material cache hit 906 MB; removed).
+
+## Step 7 — Docs and examples
+
+- `docs/README.md` (index), `docs/getting_started.md` (build, scene formats, scripting,
+  cook/player CLI, env switches, layout), `docs/sdk/{gameobjects,lifecycle,time_input_math,scenes,prefabs,assets}.md`.
+- `examples/lua_material/` (Lua cube bobbing + pulsing material) and `examples/csharp_rotator/`
+  (C# rotator with material edits), plus `examples/README.md` (run/capture commands, Rust
+  plugin instructions).
+- Both examples cooked and run in the player: logs `[log] lua_material: start on Cube` and
+  `[log] csharp_rotator: awake on Cube`; screenshots `/tmp/opencode/ex-lua.png`,
+  `/tmp/opencode/ex-cs.png`.
+- README links documentation. Workspace 91 tests pass, clippy/fmt clean.
+- Benchmarks: **10k 0.790 ms**, **1M 14.61 ms** — no regression.
