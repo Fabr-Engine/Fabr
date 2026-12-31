@@ -1,5 +1,6 @@
 //! Scene document for Fabr: `GameObject`s, components, RON serialization and undo.
 
+pub mod binary;
 pub mod components;
 pub mod document;
 pub mod prefab;
@@ -166,5 +167,140 @@ mod tests {
         assert!(scene.active_in_hierarchy(child));
         scene.object_mut(parent).unwrap().active = false;
         assert!(!scene.active_in_hierarchy(child));
+    }
+    fn every_component_camera() -> Camera {
+        Camera {
+            field_of_view: 75.0,
+            near_clip: 0.1,
+            far_clip: 500.0,
+            orthographic: true,
+            orthographic_size: 12.0,
+        }
+    }
+
+    fn full_scene() -> Scene {
+        let mut scene = Scene::new("full");
+        let root = scene.create_object("Root", None);
+        let child = scene.create_object("Child \u{e9}", Some(root));
+        {
+            let obj = scene.object_mut(root).unwrap();
+            obj.add_component(Component::Camera(every_component_camera()));
+            obj.add_component(Component::Light(Light {
+                kind: LightKind::Point,
+                color: [0.2, 0.4, 0.6],
+                intensity: 2.5,
+            }));
+            obj.add_component(Component::AudioListener(AudioListener));
+            obj.add_component(Component::AudioSource(AudioSource {
+                clip: Some("assets/audio/tone.wav".into()),
+                volume: 0.7,
+                looping: true,
+                play_on_awake: false,
+            }));
+            obj.add_component(Component::Rigidbody(Rigidbody {
+                use_gravity: false,
+                is_kinematic: true,
+                mass: 3.0,
+                velocity: Vec3::new(1.0, 2.0, 3.0),
+            }));
+            obj.add_component(Component::BoxCollider(BoxCollider {
+                size: Vec3::new(1.0, 2.0, 3.0),
+                is_trigger: true,
+            }));
+            obj.add_component(Component::SphereCollider(SphereCollider {
+                radius: 2.0,
+                is_trigger: false,
+            }));
+            obj.add_component(Component::Script(ScriptComponent {
+                script: "assets/scripts/spin.lua".into(),
+            }));
+            obj.add_component(Component::SpriteRenderer(SpriteRenderer {
+                texture: "assets/textures/checker.png".into(),
+                color: [0.1, 0.2, 0.3, 0.4],
+                size: fabr_math::Vec2::new(3.0, 4.0),
+            }));
+            obj.add_component(Component::MeshRenderer(MeshRenderer {
+                mesh: MeshSource::Asset("assets/models/crate.glb".into()),
+                material: Material {
+                    shader: ShaderKind::Unlit,
+                    base_color: [0.5, 0.6, 0.7, 1.0],
+                    metallic: 0.2,
+                    roughness: 0.8,
+                    texture: Some("assets/textures/checker.png".into()),
+                },
+            }));
+            obj.transform_mut().position = Vec3::new(1.5, -2.0, 3.25);
+            obj.transform_mut()
+                .set_euler_degrees(Vec3::new(10.0, 20.0, 30.0));
+            obj.transform_mut().scale = Vec3::new(2.0, 2.0, 2.0);
+        }
+        {
+            let obj = scene.object_mut(child).unwrap();
+            obj.active = false;
+            obj.add_component(Component::MeshRenderer(MeshRenderer {
+                mesh: MeshSource::Primitive(MeshKind::Sphere),
+                material: Material {
+                    texture: None,
+                    ..Material::default()
+                },
+            }));
+        }
+        scene
+    }
+
+    #[test]
+    fn binary_round_trips_every_component() {
+        let scene = full_scene();
+        let bytes = scene.to_binary();
+        assert!(binary::is_binary(&bytes));
+        let back = Scene::from_binary(&bytes).unwrap();
+        assert_eq!(back, scene);
+    }
+
+    #[test]
+    fn binary_round_trips_default_and_empty_scenes() {
+        for scene in [Scene::editor_default(), Scene::new("empty")] {
+            let back = Scene::from_binary(&scene.to_binary()).unwrap();
+            assert_eq!(back, scene);
+        }
+    }
+
+    #[test]
+    fn binary_scene_is_compact_and_auto_detected() {
+        let mut scene = Scene::new("many");
+        for i in 0..300 {
+            let id = scene.create_object(format!("Cube{i}"), None);
+            scene
+                .object_mut(id)
+                .unwrap()
+                .add_component(Component::MeshRenderer(MeshRenderer::default()));
+        }
+        let text = scene.to_ron_string().unwrap();
+        let bytes = scene.to_binary();
+        assert!(
+            bytes.len() * 2 < text.len(),
+            "binary {} bytes vs text {} bytes",
+            bytes.len(),
+            text.len()
+        );
+        let path = std::env::temp_dir().join(format!("fabr-bin-{}.ember", std::process::id()));
+        scene.save_binary(&path).unwrap();
+        assert!(binary::is_binary(&std::fs::read(&path).unwrap()));
+        let back = Scene::load(&path).unwrap();
+        assert_eq!(back, scene);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn binary_rejects_truncated_and_corrupt_input() {
+        let bytes = full_scene().to_binary();
+        assert!(Scene::from_binary(&bytes[..bytes.len() - 3]).is_err());
+        let mut bad = bytes.clone();
+        bad.extend_from_slice(&[1, 2, 3]);
+        assert!(Scene::from_binary(&bad).is_err());
+        assert!(Scene::from_binary(b"not a scene").is_err());
+        let mut wrong_version = bytes.clone();
+        wrong_version[8] = 99;
+        assert!(Scene::from_binary(&wrong_version).is_err());
     }
 }

@@ -72,3 +72,19 @@ Real Wayland display, vsync off, MAILBOX, 200 frames (1M) / 300 frames (10k), in
 - Benchmarks: **10k 0.795 ms** (prev 0.791, +0.5%), **1M 14.65 ms** (prev 14.59, +0.4%).
   No regression over 5%.
 - Open: editor Play mode does not forward keyboard input yet (player does); noted in docs.
+
+## Step 4 — Compact binary scenes
+
+- `crates/fabr_scene/src/binary.rs`: `FABRSCN\0` header, version 1, deduplicated string table,
+  varint ids, raw f32 component fields, all 11 component kinds, active/parent flags.
+  `Scene::{to_binary, from_binary, save_binary}`; `Scene::load` auto-detects binary by magic;
+  RON text stays the editor/source format (`Scene::save`).
+- `fabr_build::cook` writes the cooked scene as binary.
+- Tests: 4 in `fabr_scene` (every component round trip, default/empty, compact + auto-detect,
+  truncated/corrupt/wrong-version rejection) and `cooked_scene_is_compact_binary` in
+  `fabr_build`. Workspace 84 passed, clippy/fmt clean.
+- Docs: `docs/sdk/scenes.md`; API coverage updated.
+- Benchmarks after step: **10k 0.794 ms** (prev 0.795), **1M 14.59 ms** (prev 14.65). Startup:
+  10k 83 ms (was 158), 1M 1263 ms (was 7021). RSS 1M 742 MB (was 785). Cooked 1M scene
+  94.7 MB vs 289.7 MB RON. 1M screenshot `/tmp/opencode/m16-1m.png` byte size matches the
+  previous RON-loaded capture (228020 bytes).

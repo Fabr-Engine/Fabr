@@ -177,8 +177,7 @@ pub fn cook(source_root: &Path, scene_path: &Path, out_dir: &Path) -> Result<Coo
     if let Some(parent) = scene_dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
-    let scene_bytes =
-        std::fs::read(scene_path).map_err(|e| format!("read {}: {e}", scene_path.display()))?;
+    let scene_bytes = scene.to_binary();
     std::fs::write(&scene_dest, &scene_bytes)
         .map_err(|e| format!("write {}: {e}", scene_dest.display()))?;
     files.push(CookedFile {
@@ -416,5 +415,34 @@ mod tests {
             .add_component(Component::MeshRenderer(MeshRenderer::default()));
         assert!(required_runtimes(&scene).is_empty());
         assert!(player_features(&[]).is_empty());
+    }
+    #[test]
+    fn cooked_scene_is_compact_binary() {
+        let root = temp_root("cook-bin");
+        let mut scene = Scene::new("bin");
+        for i in 0..200 {
+            let id = scene.create_object(format!("Cube{i}"), None);
+            scene
+                .object_mut(id)
+                .unwrap()
+                .add_component(Component::MeshRenderer(MeshRenderer::default()));
+        }
+        let scene_path = root.join("bin.ember");
+        scene.save(&scene_path).unwrap();
+        let text_bytes = std::fs::metadata(&scene_path).unwrap().len() as usize;
+        let out = temp_root("cook-bin-out");
+        let report = cook(&root, &scene_path, &out).unwrap();
+        let cooked = out.join(&report.scene);
+        let bytes = std::fs::read(&cooked).unwrap();
+        assert!(fabr_scene::binary::is_binary(&bytes));
+        assert!(
+            bytes.len() < text_bytes,
+            "cooked {} vs source {text_bytes}",
+            bytes.len()
+        );
+        let back = Scene::load(&cooked).unwrap();
+        assert_eq!(back, scene);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&out);
     }
 }

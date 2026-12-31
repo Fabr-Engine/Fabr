@@ -98,7 +98,7 @@ the Notes column.
 | Area | Status | Notes |
 |---|---|---|
 | Scene document save/load | done | `.ember` RON text format. |
-| Compact binary scene format | missing | Scenes are RON text; cooked packages copy the text scene. |
+| Compact binary scene format | done | `FABRSCN\0` header, `Scene::to_binary`/`from_binary`/`save_binary`; `Scene::load` auto-detects; cooked packages store binary (1M scene 289.7 MB → 94.7 MB, load 7.0 s → 1.26 s). Docs: `docs/sdk/scenes.md`. |
 | `SceneManager` (`LoadScene`, additive, events) | missing | One scene per run. |
 | `DontDestroyOnLoad` | missing | |
 | `PlayerPrefs` | missing | |
