@@ -7,7 +7,7 @@ use fabr_math::Vec3;
 use crate::runtime::Op;
 use crate::value::Value;
 
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 
 pub const KIND_NIL: u32 = 0;
 pub const KIND_BOOL: u32 = 1;
@@ -63,7 +63,12 @@ pub trait Behaviour: Send + 'static {
     where
         Self: Sized;
     fn start(&mut self, _ctx: &Context<'_>) {}
+    /// Unity: `FixedUpdate`, called on the physics fixed timestep.
+    fn fixed_update(&mut self, _ctx: &Context<'_>, _dt: f32) {}
     fn update(&mut self, ctx: &Context<'_>, dt: f32);
+    /// Unity: `OnTriggerEnter` / `OnTriggerExit` (receives the other object handle).
+    fn on_trigger_enter(&mut self, _ctx: &Context<'_>, _other: u64) {}
+    fn on_trigger_exit(&mut self, _ctx: &Context<'_>, _other: u64) {}
 }
 
 pub struct Context<'a> {
@@ -123,6 +128,22 @@ impl<'a> Context<'a> {
 
     pub fn destroy(&self, handle: u64) {
         let _ = self.call(Op::Destroy, &[Value::Handle(handle)]);
+    }
+
+    /// Unity: `Physics.Raycast(origin, direction, out hitInfo, maxDistance)`; returns the hit
+    /// object handle.
+    pub fn raycast(&self, origin: Vec3, direction: Vec3, max_distance: f32) -> Option<u64> {
+        match self.call(
+            Op::Raycast,
+            &[
+                vec3(origin),
+                vec3(direction),
+                Value::Num(f64::from(max_distance)),
+            ],
+        ) {
+            Ok(Value::Handle(h)) => Some(h),
+            _ => None,
+        }
     }
 
     /// Own transform (`transform` in Unity).
@@ -346,6 +367,39 @@ macro_rules! export_behaviour {
             let mut list = __FABR_INSTANCES.lock().unwrap();
             if let Some(Some(behaviour)) = list.get_mut(id as usize) {
                 behaviour.update(&ctx, dt);
+            }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn fabr_plugin_fixed_update(
+            id: u64,
+            host: *const $crate::plugin::FabrHost,
+            object: u64,
+            dt: f32,
+        ) {
+            let ctx = unsafe { $crate::plugin::Context::from_raw(host, object) };
+            let mut list = __FABR_INSTANCES.lock().unwrap();
+            if let Some(Some(behaviour)) = list.get_mut(id as usize) {
+                behaviour.fixed_update(&ctx, dt);
+            }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn fabr_plugin_trigger(
+            id: u64,
+            host: *const $crate::plugin::FabrHost,
+            object: u64,
+            other: u64,
+            entered: u32,
+        ) {
+            let ctx = unsafe { $crate::plugin::Context::from_raw(host, object) };
+            let mut list = __FABR_INSTANCES.lock().unwrap();
+            if let Some(Some(behaviour)) = list.get_mut(id as usize) {
+                if entered != 0 {
+                    behaviour.on_trigger_enter(&ctx, other);
+                } else {
+                    behaviour.on_trigger_exit(&ctx, other);
+                }
             }
         }
 

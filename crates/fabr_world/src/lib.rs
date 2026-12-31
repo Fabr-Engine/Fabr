@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use fabr_core::{Handle, Slab};
 use fabr_math::Mat4;
 use fabr_scene::{
-    Camera, Component as SceneComponent, Light, MeshRenderer, ObjectId, Scene, Transform,
+    BoxCollider, Camera, Component as SceneComponent, Light, MeshRenderer, ObjectId, Rigidbody,
+    Scene, SphereCollider, Transform,
 };
 
 /// Marker for component types stored in the world's `SoA` columns.
@@ -25,6 +26,15 @@ impl Component for Camera {
 }
 impl Component for Light {
     const NAME: &'static str = "Light";
+}
+impl Component for Rigidbody {
+    const NAME: &'static str = "Rigidbody";
+}
+impl Component for BoxCollider {
+    const NAME: &'static str = "BoxCollider";
+}
+impl Component for SphereCollider {
+    const NAME: &'static str = "SphereCollider";
 }
 
 #[derive(Clone, Debug)]
@@ -292,6 +302,15 @@ impl World {
                             world.add_component(handle, l.clone());
                         }
                         SceneComponent::Script(_) => {}
+                        SceneComponent::Rigidbody(r) => {
+                            world.add_component(handle, r.clone());
+                        }
+                        SceneComponent::BoxCollider(c) => {
+                            world.add_component(handle, c.clone());
+                        }
+                        SceneComponent::SphereCollider(c) => {
+                            world.add_component(handle, c.clone());
+                        }
                     }
                 }
                 map.insert(obj.id, handle);
@@ -320,6 +339,15 @@ impl World {
                                 world.add_component(handle, l.clone());
                             }
                             SceneComponent::Script(_) => {}
+                            SceneComponent::Rigidbody(r) => {
+                                world.add_component(handle, r.clone());
+                            }
+                            SceneComponent::BoxCollider(c) => {
+                                world.add_component(handle, c.clone());
+                            }
+                            SceneComponent::SphereCollider(c) => {
+                                world.add_component(handle, c.clone());
+                            }
                         }
                     }
                     map.insert(obj.id, handle);

@@ -119,6 +119,7 @@ fn mtime(path: &Path) -> Option<SystemTime> {
 type CreateFn = unsafe extern "C" fn(*const FabrHost, u64) -> u64;
 type StartFn = unsafe extern "C" fn(u64, *const FabrHost, u64);
 type UpdateFn = unsafe extern "C" fn(u64, *const FabrHost, u64, f32);
+type TriggerFn = unsafe extern "C" fn(u64, *const FabrHost, u64, u64, u32);
 type DestroyFn = extern "C" fn(u64);
 
 /// A loaded gameplay cdylib. The library file is copied before loading so a rebuild can
@@ -130,7 +131,9 @@ pub struct RustPlugin {
     _lib: Library,
     create: CreateFn,
     start: StartFn,
+    fixed_update: UpdateFn,
     update: UpdateFn,
+    trigger: TriggerFn,
     destroy: DestroyFn,
 }
 
@@ -166,6 +169,14 @@ impl RustPlugin {
             let update = *lib
                 .get::<UpdateFn>(b"fabr_plugin_update\0")
                 .map_err(|e| format!("{}: missing fabr_plugin_update: {e}", path.display()))?;
+            let fixed_update =
+                *lib.get::<UpdateFn>(b"fabr_plugin_fixed_update\0")
+                    .map_err(|e| {
+                        format!("{}: missing fabr_plugin_fixed_update: {e}", path.display())
+                    })?;
+            let trigger = *lib
+                .get::<TriggerFn>(b"fabr_plugin_trigger\0")
+                .map_err(|e| format!("{}: missing fabr_plugin_trigger: {e}", path.display()))?;
             let destroy = *lib
                 .get::<DestroyFn>(b"fabr_plugin_destroy\0")
                 .map_err(|e| format!("{}: missing fabr_plugin_destroy: {e}", path.display()))?;
@@ -176,7 +187,9 @@ impl RustPlugin {
                 _lib: lib,
                 create,
                 start,
+                fixed_update,
                 update,
+                trigger,
                 destroy,
             })
         }
@@ -207,6 +220,24 @@ impl RustPlugin {
         };
         let host = make_host(&data);
         unsafe { (self.update)(id, &host, object, dt) };
+    }
+
+    pub fn fixed_update(&self, runtime: &Runtime, id: u64, object: u64, dt: f32) {
+        let data = HostData {
+            runtime: runtime.clone(),
+            out_str: RefCell::new(Vec::new()),
+        };
+        let host = make_host(&data);
+        unsafe { (self.fixed_update)(id, &host, object, dt) };
+    }
+
+    pub fn trigger(&self, runtime: &Runtime, id: u64, object: u64, other: u64, entered: bool) {
+        let data = HostData {
+            runtime: runtime.clone(),
+            out_str: RefCell::new(Vec::new()),
+        };
+        let host = make_host(&data);
+        unsafe { (self.trigger)(id, &host, object, other, u32::from(entered)) };
     }
 
     pub fn destroy(&self, id: u64) {

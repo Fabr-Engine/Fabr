@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use fabr_physics::{PhysicsWorld, TriggerEvent, TriggerKind};
 use fabr_scene::{Scene, ScriptComponent};
 use fabr_world::World;
 
@@ -31,6 +32,8 @@ pub struct ScriptEngine {
     instances: Vec<Instance>,
     plugins: HashMap<PathBuf, RustPlugin>,
     cs_plugins: HashMap<PathBuf, CsPlugin>,
+    physics: PhysicsWorld,
+    accumulator: f32,
     errors: Vec<String>,
 }
 
@@ -119,6 +122,8 @@ impl ScriptEngine {
             instances,
             plugins,
             cs_plugins,
+            physics: PhysicsWorld::new(),
+            accumulator: 0.0,
             errors,
         };
         engine.start_all();
@@ -213,10 +218,88 @@ impl ScriptEngine {
         self.cs_plugins.insert(path.clone(), new_plugin);
     }
 
-    /// Advances the runtime clock and runs every behaviour's Update, reloading changed scripts.
-    pub fn update(&mut self, dt: f32) {
-        self.runtime.step(dt);
+    fn record_error(&mut self, index: usize, err: String) {
+        let instance = &mut self.instances[index];
+        let msg = format!("{} [{}]: {err}", instance.name, instance.path.display());
+        if instance.error.as_deref() != Some(msg.as_str()) {
+            instance.error = Some(msg.clone());
+            self.errors.push(msg);
+        }
+    }
 
+    fn run_fixed_update(&mut self, fixed_dt: f32) {
+        let runtime = self.runtime.clone();
+        for index in 0..self.instances.len() {
+            let result = match &self.instances[index].host {
+                Host::Lua(lua) => lua.fixed_update(&runtime),
+                Host::Rust { id } => {
+                    if let Some(plugin) = self.plugins.get(&self.instances[index].path) {
+                        plugin.fixed_update(&runtime, *id, self.instances[index].object, fixed_dt);
+                    }
+                    Ok(())
+                }
+                Host::Cs { id } => {
+                    if let Some(plugin) = self.cs_plugins.get(&self.instances[index].path) {
+                        plugin.fixed_update(&runtime, *id, self.instances[index].object, fixed_dt);
+                    }
+                    Ok(())
+                }
+            };
+            if let Err(err) = result {
+                self.record_error(index, err);
+            }
+        }
+    }
+
+    fn dispatch_triggers(&mut self, events: &[TriggerEvent]) {
+        let runtime = self.runtime.clone();
+        for event in events {
+            let entered = event.kind == TriggerKind::Enter;
+            let trigger = event.trigger.bits();
+            let other = event.other.bits();
+            for index in 0..self.instances.len() {
+                let other_side = if self.instances[index].object == trigger {
+                    other
+                } else if self.instances[index].object == other {
+                    trigger
+                } else {
+                    continue;
+                };
+                let result = match &self.instances[index].host {
+                    Host::Lua(lua) => lua.trigger(other_side, entered),
+                    Host::Rust { id } => {
+                        if let Some(plugin) = self.plugins.get(&self.instances[index].path) {
+                            plugin.trigger(
+                                &runtime,
+                                *id,
+                                self.instances[index].object,
+                                other_side,
+                                entered,
+                            );
+                        }
+                        Ok(())
+                    }
+                    Host::Cs { id } => {
+                        if let Some(plugin) = self.cs_plugins.get(&self.instances[index].path) {
+                            plugin.trigger(
+                                &runtime,
+                                *id,
+                                self.instances[index].object,
+                                other_side,
+                                entered,
+                            );
+                        }
+                        Ok(())
+                    }
+                };
+                if let Err(err) = result {
+                    self.record_error(index, err);
+                }
+            }
+        }
+    }
+
+    fn run_update_hooks(&mut self, dt: f32) {
         let stale_plugins: Vec<PathBuf> = self
             .plugins
             .iter()
@@ -247,13 +330,7 @@ impl ScriptEngine {
                     Host::Rust { .. } | Host::Cs { .. } => Ok(()),
                 };
                 if let Err(err) = reloaded {
-                    let msg = format!(
-                        "{} [{}]: {err}",
-                        self.instances[index].name,
-                        self.instances[index].path.display()
-                    );
-                    self.instances[index].error = Some(msg.clone());
-                    self.errors.push(msg);
+                    self.record_error(index, err);
                     continue;
                 }
             }
@@ -273,14 +350,33 @@ impl ScriptEngine {
                 }
             };
             if let Err(err) = result {
-                let instance = &mut self.instances[index];
-                let msg = format!("{} [{}]: {err}", instance.name, instance.path.display());
-                if instance.error.as_deref() != Some(msg.as_str()) {
-                    instance.error = Some(msg.clone());
-                    self.errors.push(msg);
-                }
+                self.record_error(index, err);
             }
         }
+    }
+
+    /// Advances the frame clock, runs physics on the fixed timestep (`FixedUpdate` + trigger
+    /// events) and then runs Update hooks, reloading changed scripts.
+    pub fn update(&mut self, dt: f32) {
+        // Unity: Time.maximumDeltaTime defaults to 0.3333 s.
+        let frame_dt = dt.clamp(0.0, 1.0 / 3.0);
+        self.runtime.step(frame_dt);
+        self.accumulator += frame_dt;
+        let fixed_dt = self.physics.fixed_dt.max(0.0001);
+        let runtime = self.runtime.clone();
+        while self.accumulator >= fixed_dt {
+            self.accumulator -= fixed_dt;
+            runtime.with_state(|s| s.delta_time = fixed_dt);
+            let events = runtime.with_state(|s| self.physics.step(&mut s.world, fixed_dt));
+            self.run_fixed_update(fixed_dt);
+            self.dispatch_triggers(&events);
+        }
+        runtime.with_state(|s| s.delta_time = frame_dt);
+        self.run_update_hooks(frame_dt);
+    }
+
+    pub fn physics(&self) -> &PhysicsWorld {
+        &self.physics
     }
 
     pub fn runtime(&self) -> &Runtime {

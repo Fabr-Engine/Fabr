@@ -768,6 +768,12 @@ impl App {
                         .small(),
                 );
                 ui.label(RichText::new(self.status.as_str()).color(MUTED).small());
+                if let Some(play) = &self.play {
+                    let logs = play.engine.logs();
+                    for line in logs.iter().rev().take(2).rev() {
+                        ui.label(RichText::new(format!("[log] {line}")).color(ACCENT).small());
+                    }
+                }
             });
 
         egui::CentralPanel::default_margins()
@@ -910,6 +916,82 @@ fn header_ui(
     match component {
         Component::Transform(t) => transform_ui(ui, t),
         Component::MeshRenderer(m) => mesh_renderer_ui(ui, m, id, deferred),
+        Component::Rigidbody(rb) => {
+            ui.horizontal(|ui| {
+                ui.checkbox(
+                    &mut rb.use_gravity,
+                    RichText::new("Use Gravity").color(TEXT),
+                );
+                ui.checkbox(
+                    &mut rb.is_kinematic,
+                    RichText::new("Is Kinematic").color(TEXT),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Mass").color(MUTED));
+                ui.add(
+                    egui::DragValue::new(&mut rb.mass)
+                        .speed(0.05)
+                        .range(0.01..=1000.0),
+                );
+                ui.label(RichText::new("Velocity").color(MUTED));
+                egui::Grid::new(("rb_vel", id))
+                    .num_columns(3)
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!("{:.2}", rb.velocity.x))
+                                .color(TEXT)
+                                .small(),
+                        );
+                        ui.label(
+                            RichText::new(format!("{:.2}", rb.velocity.y))
+                                .color(TEXT)
+                                .small(),
+                        );
+                        ui.label(
+                            RichText::new(format!("{:.2}", rb.velocity.z))
+                                .color(TEXT)
+                                .small(),
+                        );
+                    });
+            });
+            if ui
+                .button(RichText::new("Remove").color(MUTED).small())
+                .clicked()
+            {
+                deferred.push(Deferred::DeleteComponent(id, ComponentKind::Rigidbody));
+            }
+        }
+        Component::BoxCollider(c) => {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Size").color(MUTED));
+                vec3_fields(ui, &mut c.size);
+            });
+            ui.checkbox(&mut c.is_trigger, RichText::new("Is Trigger").color(TEXT));
+            if ui
+                .button(RichText::new("Remove").color(MUTED).small())
+                .clicked()
+            {
+                deferred.push(Deferred::DeleteComponent(id, ComponentKind::BoxCollider));
+            }
+        }
+        Component::SphereCollider(c) => {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Radius").color(MUTED));
+                ui.add(
+                    egui::DragValue::new(&mut c.radius)
+                        .speed(0.02)
+                        .range(0.01..=100.0),
+                );
+            });
+            ui.checkbox(&mut c.is_trigger, RichText::new("Is Trigger").color(TEXT));
+            if ui
+                .button(RichText::new("Remove").color(MUTED).small())
+                .clicked()
+            {
+                deferred.push(Deferred::DeleteComponent(id, ComponentKind::SphereCollider));
+            }
+        }
         Component::Script(script) => {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Script").color(MUTED));

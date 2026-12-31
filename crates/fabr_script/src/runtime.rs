@@ -29,6 +29,7 @@ pub enum Op {
     Destroy = 13,
     DeltaTime = 14,
     Time = 15,
+    Raycast = 16,
 }
 
 impl Op {
@@ -49,6 +50,7 @@ impl Op {
             13 => Op::Destroy,
             14 => Op::DeltaTime,
             15 => Op::Time,
+            16 => Op::Raycast,
             _ => return None,
         })
     }
@@ -180,6 +182,28 @@ impl RuntimeState {
             }
             Op::DeltaTime => Ok(Value::Num(f64::from(self.delta_time))),
             Op::Time => Ok(Value::Num(f64::from(self.time))),
+            Op::Raycast => {
+                let origin = args
+                    .first()
+                    .and_then(Value::as_vec3)
+                    .ok_or_else(|| "Raycast: expected origin".to_owned())?;
+                let direction = args
+                    .get(1)
+                    .and_then(Value::as_vec3)
+                    .ok_or_else(|| "Raycast: expected direction".to_owned())?;
+                let max_distance = args.get(2).and_then(Value::as_f64).unwrap_or(1000.0) as f32;
+                Ok(
+                    match fabr_physics::PhysicsWorld::raycast(
+                        &self.world,
+                        Vec3::from_array(origin),
+                        Vec3::from_array(direction),
+                        max_distance,
+                    ) {
+                        Some(hit) => Value::Handle(hit.object.bits()),
+                        None => Value::Nil,
+                    },
+                )
+            }
         }
     }
 
@@ -227,6 +251,25 @@ impl Runtime {
         let mut state = self.state.borrow_mut();
         state.delta_time = dt;
         state.time += dt;
+    }
+
+    pub fn raycast(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+    ) -> Option<Handle<WorldObject>> {
+        match self.execute(
+            Op::Raycast,
+            &[
+                Value::Vec3(origin.to_array()),
+                Value::Vec3(direction.to_array()),
+                Value::Num(f64::from(max_distance)),
+            ],
+        ) {
+            Ok(Value::Handle(bits)) => Some(Handle::from_bits(bits)),
+            _ => None,
+        }
     }
 
     pub fn logs(&self) -> Vec<String> {

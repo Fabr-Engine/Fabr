@@ -56,6 +56,27 @@ impl LuaBehaviour {
     }
 
     pub fn update(&self, runtime: &Runtime) -> Result<(), String> {
+        self.sync_time(runtime)?;
+        call_hook(&self.lua, "Update", ()).map_err(|e| format!("{}: {e}", self.path.display()))
+    }
+
+    pub fn fixed_update(&self, runtime: &Runtime) -> Result<(), String> {
+        self.sync_time(runtime)?;
+        call_hook(&self.lua, "FixedUpdate", ()).map_err(|e| format!("{}: {e}", self.path.display()))
+    }
+
+    pub fn trigger(&self, other: u64, entered: bool) -> Result<(), String> {
+        let wrap: Function = self.lua.globals().get("__fabr_wrap").map_err(lua_err)?;
+        let other_go: mlua::Value = wrap.call(other).map_err(lua_err)?;
+        let hook = if entered {
+            "OnTriggerEnter"
+        } else {
+            "OnTriggerExit"
+        };
+        call_hook(&self.lua, hook, other_go).map_err(|e| format!("{}: {e}", self.path.display()))
+    }
+
+    fn sync_time(&self, runtime: &Runtime) -> Result<(), String> {
         let (time, delta) = runtime.with_state(|s| (s.time, s.delta_time));
         let globals = self.lua.globals();
         let time_table: Table = globals.get("Time").map_err(lua_err)?;
@@ -63,7 +84,7 @@ impl LuaBehaviour {
             .set("deltaTime", f64_arg(delta))
             .map_err(lua_err)?;
         time_table.set("time", f64_arg(time)).map_err(lua_err)?;
-        call_hook(&self.lua, "Update", ()).map_err(|e| format!("{}: {e}", self.path.display()))
+        Ok(())
     }
 
     pub fn changed(&self) -> bool {
@@ -230,6 +251,31 @@ fn build_lua(runtime: &Runtime) -> mlua::Result<Lua> {
                 _ => 0.0,
             })
         })?,
+    )?;
+
+    let rt = runtime.clone();
+    fabr.set(
+        "raycast",
+        lua.create_function(
+            move |_,
+                  (ox, oy, oz, dx, dy, dz, max): (f64, f64, f64, f64, f64, f64, f64)|
+                  -> mlua::Result<Option<u64>> {
+                match rt
+                    .execute(
+                        Op::Raycast,
+                        &[
+                            Value::Vec3([ox as f32, oy as f32, oz as f32]),
+                            Value::Vec3([dx as f32, dy as f32, dz as f32]),
+                            Value::Num(max),
+                        ],
+                    )
+                    .map_err(rt_err)?
+                {
+                    Value::Handle(h) => Ok(Some(h)),
+                    _ => Ok(None),
+                }
+            },
+        )?,
     )?;
 
     lua.globals().set("_fabr", fabr)?;

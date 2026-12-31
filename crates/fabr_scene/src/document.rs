@@ -5,7 +5,9 @@ use std::path::Path;
 use fabr_math::Mat4;
 use serde::{Deserialize, Serialize};
 
-use crate::components::{Camera, Light, MeshRenderer, ScriptComponent, Transform};
+use crate::components::{
+    BoxCollider, Camera, Light, MeshRenderer, Rigidbody, ScriptComponent, SphereCollider, Transform,
+};
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[serde(transparent)]
@@ -18,14 +20,20 @@ pub enum ComponentKind {
     Camera,
     Light,
     Script,
+    Rigidbody,
+    BoxCollider,
+    SphereCollider,
 }
 
 impl ComponentKind {
-    pub const ADDABLE: [ComponentKind; 4] = [
+    pub const ADDABLE: [ComponentKind; 7] = [
         ComponentKind::MeshRenderer,
         ComponentKind::Camera,
         ComponentKind::Light,
         ComponentKind::Script,
+        ComponentKind::Rigidbody,
+        ComponentKind::BoxCollider,
+        ComponentKind::SphereCollider,
     ];
 
     pub fn label(self) -> &'static str {
@@ -35,6 +43,9 @@ impl ComponentKind {
             ComponentKind::Camera => "Camera",
             ComponentKind::Light => "Light",
             ComponentKind::Script => "Script",
+            ComponentKind::Rigidbody => "Rigidbody",
+            ComponentKind::BoxCollider => "Box Collider",
+            ComponentKind::SphereCollider => "Sphere Collider",
         }
     }
 }
@@ -46,6 +57,9 @@ pub enum Component {
     Camera(Camera),
     Light(Light),
     Script(ScriptComponent),
+    Rigidbody(Rigidbody),
+    BoxCollider(BoxCollider),
+    SphereCollider(SphereCollider),
 }
 
 impl Component {
@@ -56,6 +70,9 @@ impl Component {
             Component::Camera(_) => ComponentKind::Camera,
             Component::Light(_) => ComponentKind::Light,
             Component::Script(_) => ComponentKind::Script,
+            Component::Rigidbody(_) => ComponentKind::Rigidbody,
+            Component::BoxCollider(_) => ComponentKind::BoxCollider,
+            Component::SphereCollider(_) => ComponentKind::SphereCollider,
         }
     }
 
@@ -68,6 +85,9 @@ impl Component {
             ComponentKind::Script => Component::Script(ScriptComponent {
                 script: String::new(),
             }),
+            ComponentKind::Rigidbody => Component::Rigidbody(Rigidbody::default()),
+            ComponentKind::BoxCollider => Component::BoxCollider(BoxCollider::default()),
+            ComponentKind::SphereCollider => Component::SphereCollider(SphereCollider::default()),
         }
     }
 }
@@ -188,6 +208,51 @@ impl FromComponent for Camera {
     fn from_component_mut(component: &mut Component) -> Option<&mut Self> {
         match component {
             Component::Camera(c) => Some(c),
+            _ => None,
+        }
+    }
+}
+
+impl FromComponent for Rigidbody {
+    fn from_component(component: &Component) -> Option<&Self> {
+        match component {
+            Component::Rigidbody(r) => Some(r),
+            _ => None,
+        }
+    }
+    fn from_component_mut(component: &mut Component) -> Option<&mut Self> {
+        match component {
+            Component::Rigidbody(r) => Some(r),
+            _ => None,
+        }
+    }
+}
+
+impl FromComponent for BoxCollider {
+    fn from_component(component: &Component) -> Option<&Self> {
+        match component {
+            Component::BoxCollider(c) => Some(c),
+            _ => None,
+        }
+    }
+    fn from_component_mut(component: &mut Component) -> Option<&mut Self> {
+        match component {
+            Component::BoxCollider(c) => Some(c),
+            _ => None,
+        }
+    }
+}
+
+impl FromComponent for SphereCollider {
+    fn from_component(component: &Component) -> Option<&Self> {
+        match component {
+            Component::SphereCollider(c) => Some(c),
+            _ => None,
+        }
+    }
+    fn from_component_mut(component: &mut Component) -> Option<&mut Self> {
+        match component {
+            Component::SphereCollider(c) => Some(c),
             _ => None,
         }
     }

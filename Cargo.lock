@@ -624,6 +624,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fabr_physics"
+version = "0.1.0-dev"
+dependencies = [
+ "fabr_core",
+ "fabr_math",
+ "fabr_scene",
+ "fabr_world",
+]
+
+[[package]]
 name = "fabr_render"
 version = "0.1.0-dev"
 dependencies = [
@@ -652,6 +662,7 @@ version = "0.1.0-dev"
 dependencies = [
  "fabr_core",
  "fabr_math",
+ "fabr_physics",
  "fabr_scene",
  "fabr_world",
  "libloading 0.9.1",

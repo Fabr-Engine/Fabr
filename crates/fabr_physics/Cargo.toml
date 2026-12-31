@@ -1,0 +1,15 @@
+[package]
+name = "fabr_physics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+fabr_core = { path = "../fabr_core" }
+fabr_math = { path = "../fabr_math" }
+fabr_scene = { path = "../fabr_scene" }
+fabr_world = { path = "../fabr_world" }
+
+[lints]
+workspace = true

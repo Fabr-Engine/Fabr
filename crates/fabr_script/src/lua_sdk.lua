@@ -82,3 +82,16 @@ function __fabr_bind(h)
   gameObject = wrap_gameobject(h)
   transform = wrap_transform(h)
 end
+
+function __fabr_wrap(h)
+  return wrap_gameobject(h)
+end
+
+Physics = {}
+function Physics.Raycast(origin, direction, maxDistance)
+  local h = F.raycast(origin.x, origin.y, origin.z, direction.x, direction.y, direction.z, maxDistance or 1000)
+  if h == nil then
+    return nil
+  end
+  return wrap_gameobject(h)
+end

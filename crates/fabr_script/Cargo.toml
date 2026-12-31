@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 fabr_core = { path = "../fabr_core" }
 fabr_math = { path = "../fabr_math" }
+fabr_physics = { path = "../fabr_physics" }
 fabr_scene = { path = "../fabr_scene" }
 fabr_world = { path = "../fabr_world" }
 libloading = "0.9"

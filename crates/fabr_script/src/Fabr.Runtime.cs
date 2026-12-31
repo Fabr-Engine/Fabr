@@ -116,7 +116,32 @@ namespace Fabr
 
         public virtual void Start() { }
 
+        public virtual void FixedUpdate() { }
+
         public virtual void Update() { }
+
+        public virtual void OnTriggerEnter(GameObject other) { }
+
+        public virtual void OnTriggerExit(GameObject other) { }
+    }
+
+    public static class Physics
+    {
+        public static bool Raycast(Vector3 origin, Vector3 direction, out GameObject other, float maxDistance = 1000f)
+        {
+            if (Native.Raycast(origin, direction, maxDistance, out ulong h))
+            {
+                other = new GameObject(h);
+                return true;
+            }
+            other = null;
+            return false;
+        }
+
+        public static bool Raycast(Vector3 origin, Vector3 direction, float maxDistance = 1000f)
+        {
+            return Raycast(origin, direction, out _, maxDistance);
+        }
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -251,6 +276,26 @@ namespace Fabr
             Invoke(13, new[] { new FabrVal { kind = 4, num = h } });
         }
 
+        internal static bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, out ulong handle)
+        {
+            if (origin == null)
+            {
+                origin = new Vector3();
+            }
+            if (direction == null)
+            {
+                direction = new Vector3();
+            }
+            FabrVal r = Invoke(16, new[]
+            {
+                new FabrVal { kind = 3, x = origin.x, y = origin.y, z = origin.z },
+                new FabrVal { kind = 3, x = direction.x, y = direction.y, z = direction.z },
+                new FabrVal { kind = 2, num = maxDistance },
+            });
+            handle = r.kind == 4 ? (ulong)r.num : 0UL;
+            return r.kind == 4;
+        }
+
         internal static double GetNumber(uint op)
         {
             FabrVal r = Invoke(op, Array.Empty<FabrVal>());
@@ -313,6 +358,38 @@ namespace Fabr
             Time.deltaTime = 0f;
             Time.time = (float)Native.GetNumber(15);
             behaviour.Start();
+        }
+
+        [UnmanagedCallersOnly]
+        public static void FixedUpdate(long id, IntPtr host, ulong objectHandle, float dt)
+        {
+            if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+            {
+                return;
+            }
+            Bind(host);
+            Time.deltaTime = dt;
+            Time.time = (float)Native.GetNumber(15);
+            behaviour.FixedUpdate();
+        }
+
+        [UnmanagedCallersOnly]
+        public static void Trigger(long id, IntPtr host, ulong objectHandle, ulong other, int entered)
+        {
+            if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+            {
+                return;
+            }
+            Bind(host);
+            var otherGo = new GameObject(other);
+            if (entered != 0)
+            {
+                behaviour.OnTriggerEnter(otherGo);
+            }
+            else
+            {
+                behaviour.OnTriggerExit(otherGo);
+            }
         }
 
         [UnmanagedCallersOnly]

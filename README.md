@@ -17,6 +17,17 @@ Requires Rust 1.96 or newer and a Vulkan or DX12 capable GPU.
 
 ## Status
 
+Milestone 5 (in progress): own physics — colliders, raycasts, Rigidbody, triggers, fixed timestep.
+
+- `fabr_physics`: AABB box/sphere colliders, ray-AABB/ray-sphere (`Physics.Raycast`),
+  gravity integration for `Rigidbody`, AABB collision push-out against static/kinematic
+  colliders, trigger enter/exit events, fixed timestep (0.02 s, gravity -9.81)
+- scene components: `Rigidbody`, `BoxCollider`, `SphereCollider` (inspector + Add Component)
+- scripting: `Op::Raycast`; `Physics.Raycast` in Lua/C#/Rust; `FixedUpdate`,
+  `OnTriggerEnter(other)`, `OnTriggerExit(other)` hooks in all three hosts; `ScriptEngine`
+  steps physics at the fixed timestep and dispatches trigger events; Rust plugin ABI v2
+- sample: `assets/scripts/phys_check.lua`
+
 Milestone 4: scripting — one shared op table with Lua, C# and Rust hosts.
 
 - `fabr_script`: one op table (`Op` codes + `Value`) executed against the runtime `World`
@@ -57,6 +68,7 @@ Milestone 3: model import, materials and default shaders.
 
 - `crates/fabr_math` — vectors, quaternions, matrices (glam), camera helpers.
 - `crates/fabr_core` — generational handles, object slab.
+- `crates/fabr_physics` — AABB/sphere colliders, raycasts, rigidbody step, triggers.
 - `crates/fabr_asset` — mesh data, primitives, glTF/PNG import, materials.
 - `crates/fabr_script` — shared script op table, Lua host, Rust plugin ABI + loader.
 - `crates/fabr_spin` — sample Rust gameplay plugin (cdylib).

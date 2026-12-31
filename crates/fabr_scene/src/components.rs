@@ -141,6 +141,58 @@ impl LightKind {
     }
 }
 
+/// Unity: `Rigidbody`. `velocity` is the integrated linear velocity.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Rigidbody {
+    pub use_gravity: bool,
+    pub is_kinematic: bool,
+    pub mass: f32,
+    pub velocity: Vec3,
+}
+
+impl Default for Rigidbody {
+    fn default() -> Self {
+        Self {
+            use_gravity: true,
+            is_kinematic: false,
+            mass: 1.0,
+            velocity: Vec3::ZERO,
+        }
+    }
+}
+
+/// Unity: `BoxCollider` (`size` is the full local box extents).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct BoxCollider {
+    pub size: Vec3,
+    pub is_trigger: bool,
+}
+
+impl Default for BoxCollider {
+    fn default() -> Self {
+        Self {
+            size: Vec3::ONE,
+            is_trigger: false,
+        }
+    }
+}
+
+/// Unity: `SphereCollider`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SphereCollider {
+    pub radius: f32,
+    pub is_trigger: bool,
+}
+
+impl Default for SphereCollider {
+    fn default() -> Self {
+        Self {
+            radius: 0.5,
+            is_trigger: false,
+        }
+    }
+}
+
 /// Unity: `MonoBehaviour` attachment. Path selects the script host by extension:
 /// `.lua` (Lua host), `.so`/`.dylib`/`.dll` (Rust gameplay plugin), `.cs` (C# host).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

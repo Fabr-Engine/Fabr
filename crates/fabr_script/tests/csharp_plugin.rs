@@ -48,22 +48,22 @@ fn csharp_script_runs_and_hot_reloads() {
         engine.errors()
     );
     assert_eq!(engine.script_count(), 1);
-    engine.update(0.5);
+    engine.update(0.2);
     assert_eq!(engine.logs(), vec!["cs spin start: Cube".to_owned()]);
     {
         let world = engine.world();
         let (cube, _) = world.objects().find(|(_, o)| o.name == "Cube").unwrap();
         let t = world.get::<Transform>(cube).unwrap();
         let euler = t.euler_degrees();
-        assert!((euler.y - 45.0).abs() < 1e-2, "euler was {euler:?}");
+        assert!((euler.y - 18.0).abs() < 1e-2, "euler was {euler:?}");
         let (marker, _) = world.objects().find(|(_, o)| o.name == "Marker").unwrap();
         let m = world.get::<Transform>(marker).unwrap();
-        assert!((m.position - Vec3::new(0.25, 0.0, 0.0)).length() < 1e-5);
+        assert!((m.position - Vec3::new(0.1, 0.0, 0.0)).length() < 1e-5);
     }
 
     std::thread::sleep(std::time::Duration::from_millis(20));
     std::fs::write(&script, source.replace("90f", "180f")).unwrap();
-    engine.update(0.5);
+    engine.update(0.2);
     assert_eq!(
         engine.logs(),
         vec![
@@ -76,7 +76,7 @@ fn csharp_script_runs_and_hot_reloads() {
     let t = world.get::<Transform>(cube).unwrap();
     let euler = t.euler_degrees();
     assert!(
-        (euler.y - 135.0).abs() < 1e-2,
+        (euler.y - 54.0).abs() < 1e-2,
         "reloaded script runs at 180 deg/s: {euler:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);

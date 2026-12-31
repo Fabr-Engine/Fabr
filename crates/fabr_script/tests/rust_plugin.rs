@@ -48,7 +48,7 @@ fn rust_plugin_runs_and_hot_reloads() {
     let mut engine = ScriptEngine::new(&scene);
     assert_eq!(engine.script_count(), 1);
     assert!(engine.errors().is_empty(), "{:?}", engine.errors());
-    engine.update(0.5);
+    engine.update(0.2);
     assert_eq!(engine.logs(), vec!["rust spin start: Cube".to_owned()]);
 
     {
@@ -56,20 +56,20 @@ fn rust_plugin_runs_and_hot_reloads() {
         let (cube, _) = world.objects().find(|(_, o)| o.name == "Cube").unwrap();
         let cube = world.get::<Transform>(cube).unwrap();
         assert!(
-            (cube.euler_degrees().y - 60.0).abs() < 1e-2,
+            (cube.euler_degrees().y - 24.0).abs() < 1e-2,
             "{:?}",
             cube.euler_degrees()
         );
         let (marker, _) = world.objects().find(|(_, o)| o.name == "Marker").unwrap();
         let marker = world.get::<Transform>(marker).unwrap();
-        assert!((marker.position - Vec3::new(0.25, 0.0, 0.0)).length() < 1e-5);
+        assert!((marker.position - Vec3::new(0.1, 0.0, 0.0)).length() < 1e-5);
     }
 
     // Replace the library with a fresh copy (new mtime): the engine must reload it and
     // start a fresh instance.
     std::thread::sleep(std::time::Duration::from_millis(20));
     std::fs::copy(&lib, &script).unwrap();
-    engine.update(0.5);
+    engine.update(0.2);
     assert_eq!(
         engine.logs(),
         vec![
@@ -82,7 +82,7 @@ fn rust_plugin_runs_and_hot_reloads() {
     let t = world.get::<Transform>(cube).unwrap();
     let euler = t.euler_degrees();
     assert!(
-        (euler.y - 120.0).abs() < 1e-2,
+        (euler.y - 48.0).abs() < 1e-2,
         "fresh instance keeps turning the same object: {euler:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
