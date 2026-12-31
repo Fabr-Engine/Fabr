@@ -5,7 +5,7 @@ use std::path::Path;
 use fabr_math::Mat4;
 use serde::{Deserialize, Serialize};
 
-use crate::components::{Camera, Light, MeshRenderer, Transform};
+use crate::components::{Camera, Light, MeshRenderer, ScriptComponent, Transform};
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[serde(transparent)]
@@ -17,13 +17,15 @@ pub enum ComponentKind {
     MeshRenderer,
     Camera,
     Light,
+    Script,
 }
 
 impl ComponentKind {
-    pub const ADDABLE: [ComponentKind; 3] = [
+    pub const ADDABLE: [ComponentKind; 4] = [
         ComponentKind::MeshRenderer,
         ComponentKind::Camera,
         ComponentKind::Light,
+        ComponentKind::Script,
     ];
 
     pub fn label(self) -> &'static str {
@@ -32,6 +34,7 @@ impl ComponentKind {
             ComponentKind::MeshRenderer => "Mesh Renderer",
             ComponentKind::Camera => "Camera",
             ComponentKind::Light => "Light",
+            ComponentKind::Script => "Script",
         }
     }
 }
@@ -42,6 +45,7 @@ pub enum Component {
     MeshRenderer(MeshRenderer),
     Camera(Camera),
     Light(Light),
+    Script(ScriptComponent),
 }
 
 impl Component {
@@ -51,6 +55,7 @@ impl Component {
             Component::MeshRenderer(_) => ComponentKind::MeshRenderer,
             Component::Camera(_) => ComponentKind::Camera,
             Component::Light(_) => ComponentKind::Light,
+            Component::Script(_) => ComponentKind::Script,
         }
     }
 
@@ -60,6 +65,9 @@ impl Component {
             ComponentKind::MeshRenderer => Component::MeshRenderer(MeshRenderer::default()),
             ComponentKind::Camera => Component::Camera(Camera::default()),
             ComponentKind::Light => Component::Light(Light::default()),
+            ComponentKind::Script => Component::Script(ScriptComponent {
+                script: String::new(),
+            }),
         }
     }
 }
@@ -180,6 +188,21 @@ impl FromComponent for Camera {
     fn from_component_mut(component: &mut Component) -> Option<&mut Self> {
         match component {
             Component::Camera(c) => Some(c),
+            _ => None,
+        }
+    }
+}
+
+impl FromComponent for ScriptComponent {
+    fn from_component(component: &Component) -> Option<&Self> {
+        match component {
+            Component::Script(s) => Some(s),
+            _ => None,
+        }
+    }
+    fn from_component_mut(component: &mut Component) -> Option<&mut Self> {
+        match component {
+            Component::Script(s) => Some(s),
             _ => None,
         }
     }

@@ -17,6 +17,20 @@ Requires Rust 1.96 or newer and a Vulkan or DX12 capable GPU.
 
 ## Status
 
+Milestone 4 (in progress): scripting — shared op table, Lua host, Rust cdylib gameplay plugins.
+
+- `fabr_script`: one op table (`Op` codes + `Value`) executed against the runtime `World`
+  (`FindObject`, transform get/set/translate/rotate, name, destroy, `Time`, `Debug.Log`);
+  Lua 5.4 host (mlua) with a Unity-shaped SDK (`GameObject.Find`, `transform.position`,
+  `transform:Rotate`, `Time.deltaTime`, `Debug.Log`, `Start`/`Update` hooks); Rust cdylib
+  host (`libloading`, C ABI `FabrHost` vtable, `Behaviour`/`Context`/`export_behaviour!`,
+  hot reload via mtime + reload copy)
+- editor: Script component inspector, Play / Pause / Resume / Stop; play mode runs the
+  scripts on a runtime `World` copy and renders it (scene document untouched)
+- sample: `assets/scripts/spin.lua`, `crates/fabr_spin` (Rust gameplay cdylib)
+
+Previous milestones:
+
 Milestone 3: model import, materials and default shaders.
 
 - `fabr_asset`: `MeshData` + primitives (cube, sphere, plane), glTF/GLB import (bakes node
@@ -41,6 +55,8 @@ Milestone 3: model import, materials and default shaders.
 - `crates/fabr_math` — vectors, quaternions, matrices (glam), camera helpers.
 - `crates/fabr_core` — generational handles, object slab.
 - `crates/fabr_asset` — mesh data, primitives, glTF/PNG import, materials.
+- `crates/fabr_script` — shared script op table, Lua host, Rust plugin ABI + loader.
+- `crates/fabr_spin` — sample Rust gameplay plugin (cdylib).
 - `crates/fabr_scene` — scene document, components, RON, undo.
 - `crates/fabr_world` — runtime world: component columns, snapshots.
 - `crates/fabr_render` — Vulkan layer, swapchain, PBR/unlit mesh pass, egui painter.

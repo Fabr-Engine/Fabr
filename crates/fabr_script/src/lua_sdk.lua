@@ -1,0 +1,84 @@
+local F = _fabr
+
+local function vec(x, y, z)
+  return { x = x or 0, y = y or 0, z = z or 0 }
+end
+Vector3 = vec
+
+local transform_mt = {}
+local function wrap_transform(h)
+  return setmetatable({ _h = h }, transform_mt)
+end
+transform_mt.__index = function(self, key)
+  local h = self._h
+  if key == "position" or key == "localPosition" then
+    local x, y, z = F.get_position(h)
+    return vec(x, y, z)
+  elseif key == "rotation" or key == "localRotation" or key == "eulerAngles" then
+    local x, y, z = F.get_rotation(h)
+    return vec(x, y, z)
+  elseif key == "localScale" or key == "scale" then
+    local x, y, z = F.get_scale(h)
+    return vec(x, y, z)
+  elseif key == "Translate" then
+    return function(self, x, y, z) F.translate(self._h, x or 0, y or 0, z or 0) end
+  elseif key == "Rotate" then
+    return function(self, x, y, z) F.rotate(self._h, x or 0, y or 0, z or 0) end
+  end
+  return nil
+end
+transform_mt.__newindex = function(self, key, value)
+  local h = self._h
+  if key == "position" or key == "localPosition" then
+    F.set_position(h, value.x or 0, value.y or 0, value.z or 0)
+  elseif key == "rotation" or key == "localRotation" or key == "eulerAngles" then
+    F.set_rotation(h, value.x or 0, value.y or 0, value.z or 0)
+  elseif key == "localScale" or key == "scale" then
+    F.set_scale(h, value.x or 1, value.y or 1, value.z or 1)
+  else
+    rawset(self, key, value)
+  end
+end
+
+local gameobject_mt = {}
+gameobject_mt.__index = function(self, key)
+  local h = self._h
+  if key == "transform" then
+    return wrap_transform(h)
+  elseif key == "name" then
+    return F.get_name(h)
+  end
+  return nil
+end
+gameobject_mt.__newindex = function(self, key, value)
+  if key == "name" then
+    F.set_name(self._h, tostring(value))
+  else
+    rawset(self, key, value)
+  end
+end
+
+local function wrap_gameobject(h)
+  return setmetatable({ _h = h }, gameobject_mt)
+end
+
+GameObject = {}
+function GameObject.Find(name)
+  local h = F.find(name)
+  if h == nil then
+    return nil
+  end
+  return wrap_gameobject(h)
+end
+
+Time = { deltaTime = 0, time = 0 }
+Debug = {
+  Log = function(msg) F.log(tostring(msg)) end,
+  LogWarning = function(msg) F.log(tostring(msg)) end,
+  LogError = function(msg) F.log(tostring(msg)) end,
+}
+
+function __fabr_bind(h)
+  gameObject = wrap_gameobject(h)
+  transform = wrap_transform(h)
+end

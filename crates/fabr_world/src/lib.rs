@@ -142,6 +142,10 @@ impl World {
         self.objects.get(handle)
     }
 
+    pub fn object_mut(&mut self, handle: Handle<WorldObject>) -> Option<&mut WorldObject> {
+        self.objects.get_mut(handle)
+    }
+
     pub fn create_object(
         &mut self,
         name: impl Into<String>,
@@ -287,6 +291,7 @@ impl World {
                         SceneComponent::Light(l) => {
                             world.add_component(handle, l.clone());
                         }
+                        SceneComponent::Script(_) => {}
                     }
                 }
                 map.insert(obj.id, handle);
@@ -314,6 +319,7 @@ impl World {
                             SceneComponent::Light(l) => {
                                 world.add_component(handle, l.clone());
                             }
+                            SceneComponent::Script(_) => {}
                         }
                     }
                     map.insert(obj.id, handle);

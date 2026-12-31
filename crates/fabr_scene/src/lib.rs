@@ -5,7 +5,8 @@ pub mod document;
 pub mod undo;
 
 pub use components::{
-    Camera, Light, LightKind, Material, MeshKind, MeshRenderer, MeshSource, ShaderKind, Transform,
+    Camera, Light, LightKind, Material, MeshKind, MeshRenderer, MeshSource, ScriptComponent,
+    ShaderKind, Transform,
 };
 pub use document::{Component, ComponentKind, FromComponent, GameObject, ObjectId, Scene};
 pub use undo::UndoStack;

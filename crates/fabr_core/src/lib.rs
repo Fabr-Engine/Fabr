@@ -42,6 +42,19 @@ impl<T> Handle<T> {
     pub fn generation(self) -> u32 {
         self.generation
     }
+
+    /// Packs index and generation into one u64 for script/FFI boundaries.
+    pub fn bits(self) -> u64 {
+        ((self.index as u64) << 32) | u64::from(self.generation)
+    }
+
+    pub fn from_bits(bits: u64) -> Self {
+        Self {
+            index: (bits >> 32) as u32,
+            generation: bits as u32,
+            _marker: PhantomData,
+        }
+    }
 }
 
 #[derive(Clone)]

@@ -141,6 +141,13 @@ impl LightKind {
     }
 }
 
+/// Unity: `MonoBehaviour` attachment. Path selects the script host by extension:
+/// `.lua` (Lua host), `.so`/`.dylib`/`.dll` (Rust gameplay plugin), `.cs` (C# host).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ScriptComponent {
+    pub script: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Light {
     pub kind: LightKind,

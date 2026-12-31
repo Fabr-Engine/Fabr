@@ -18,6 +18,8 @@ use fabr_scene::{
     Component, ComponentKind, Light, LightKind, MeshKind, MeshRenderer, MeshSource, ObjectId,
     Scene, Transform, UndoStack,
 };
+use fabr_script::ScriptEngine;
+use fabr_world::World;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
@@ -52,6 +54,37 @@ enum Deferred {
     AddModel(String),
     DeleteSelected,
     DeleteComponent(ObjectId, ComponentKind),
+    Play,
+    TogglePause,
+    Stop,
+}
+
+struct PlaySession {
+    engine: ScriptEngine,
+    paused: bool,
+}
+
+fn play_material_key(index: u32) -> u64 {
+    2_000_000 + u64::from(index)
+}
+
+fn active_in_world(world: &World, handle: fabr_core::Handle<fabr_world::WorldObject>) -> bool {
+    let mut cursor = Some(handle);
+    let mut depth = 0;
+    while let Some(h) = cursor {
+        let Some(obj) = world.object(h) else {
+            return false;
+        };
+        if !obj.active {
+            return false;
+        }
+        cursor = obj.parent;
+        depth += 1;
+        if depth > 256 {
+            return false;
+        }
+    }
+    true
 }
 
 #[derive(Default)]
@@ -82,6 +115,7 @@ struct App {
     selected: Option<ObjectId>,
     status: String,
     assets: RenderCache,
+    play: Option<PlaySession>,
     shot_path: Option<PathBuf>,
     shot_frame: u64,
 }
@@ -120,6 +154,15 @@ impl App {
             .iter()
             .find(|o| o.has(ComponentKind::MeshRenderer))
             .map(|o| o.id);
+        let auto_play = std::env::var_os("FABR_EDITOR_PLAY").is_some();
+        let play = if auto_play {
+            Some(PlaySession {
+                engine: ScriptEngine::new(&scene),
+                paused: false,
+            })
+        } else {
+            None
+        };
         let now = Instant::now();
         Self {
             window: None,
@@ -140,6 +183,7 @@ impl App {
                 next_texture_key: 100_000,
                 ..RenderCache::default()
             },
+            play,
             shot_path,
             shot_frame,
         }
@@ -228,8 +272,32 @@ impl App {
                         obj.remove_component(kind);
                     }
                 }
+                Deferred::Play => self.start_play(),
+                Deferred::TogglePause => {
+                    if let Some(play) = &mut self.play {
+                        play.paused = !play.paused;
+                    }
+                }
+                Deferred::Stop => {
+                    self.play = None;
+                    self.status = "Stopped".to_owned();
+                }
             }
         }
+    }
+
+    fn start_play(&mut self) {
+        let engine = ScriptEngine::new(&self.scene);
+        let errors = engine.errors();
+        self.status = if errors.is_empty() {
+            format!("Playing ({} scripts)", engine.script_count())
+        } else {
+            format!("Playing with errors: {}", errors[0])
+        };
+        self.play = Some(PlaySession {
+            engine,
+            paused: false,
+        });
     }
 
     fn create_object(&mut self, kind: NewObject) -> ObjectId {
@@ -294,24 +362,100 @@ impl App {
         }
     }
 
+    /// Active renderable objects (material key, renderer, world matrix) from the play world
+    /// when playing, otherwise from the scene document.
+    fn frame_objects(&self) -> Vec<(u64, MeshRenderer, fabr_math::Mat4)> {
+        let mut out = Vec::new();
+        if let Some(play) = &self.play {
+            play.engine.runtime().with_state(|state| {
+                let world = &state.world;
+                for (handle, _) in world.objects() {
+                    if !active_in_world(world, handle) {
+                        continue;
+                    }
+                    let Some(renderer) = world.get::<MeshRenderer>(handle) else {
+                        continue;
+                    };
+                    out.push((
+                        play_material_key(handle.index()),
+                        renderer.clone(),
+                        world.world_matrix(handle),
+                    ));
+                }
+            });
+        } else {
+            for obj in &self.scene.objects {
+                if !self.scene.active_in_hierarchy(obj.id) {
+                    continue;
+                }
+                let Some(renderer) = obj.get::<MeshRenderer>() else {
+                    continue;
+                };
+                out.push((
+                    object_material_key(obj.id),
+                    renderer.clone(),
+                    self.scene.world_matrix(obj.id),
+                ));
+            }
+        }
+        out
+    }
+
+    fn light_params(&self) -> ([f32; 3], [f32; 3]) {
+        let mut light_dir = Vec3::new(0.5, 1.0, 0.7).normalize();
+        let mut light_color = Vec3::new(1.0, 0.97, 0.92);
+        if let Some(play) = &self.play {
+            play.engine.runtime().with_state(|state| {
+                let world = &state.world;
+                for (handle, obj) in world.objects() {
+                    if !active_in_world(world, handle) {
+                        continue;
+                    }
+                    if let Some(light) = world.get::<Light>(handle)
+                        && light.kind == LightKind::Directional
+                    {
+                        if let Some(t) = world.get::<Transform>(handle) {
+                            light_dir = t.forward();
+                        }
+                        light_color = Vec3::from_array(light.color) * light.intensity;
+                        let _ = obj;
+                        break;
+                    }
+                }
+            });
+        } else {
+            for obj in &self.scene.objects {
+                if !self.scene.active_in_hierarchy(obj.id) {
+                    continue;
+                }
+                if let Some(light) = obj.get::<Light>()
+                    && light.kind == LightKind::Directional
+                {
+                    light_dir = obj.transform().forward();
+                    light_color = Vec3::from_array(light.color) * light.intensity;
+                    break;
+                }
+            }
+        }
+        (light_dir.to_array(), light_color.to_array())
+    }
+
     fn sync_render_assets(&mut self, renderer: &mut Renderer) {
+        let objects = self.frame_objects();
         let mut models = Vec::new();
         let mut materials = Vec::new();
-        for obj in &self.scene.objects {
-            let Some(r) = obj.get::<MeshRenderer>() else {
-                continue;
-            };
-            if let MeshSource::Asset(path) = &r.mesh
+        for (key, renderer_component, _) in &objects {
+            if let MeshSource::Asset(path) = &renderer_component.mesh
                 && !self.assets.model_keys.contains_key(path)
             {
                 models.push(path.clone());
             }
-            materials.push((obj.id, r.material.clone()));
+            materials.push((*key, renderer_component.material.clone()));
         }
         for path in models {
             self.load_model_asset(renderer, &path);
         }
-        for (id, material) in materials {
+        for (key, material) in materials {
             let texture_path = material.texture.clone().filter(|p| !p.is_empty());
             if let Some(path) = &texture_path
                 && !self.assets.texture_keys.contains_key(path)
@@ -321,7 +465,6 @@ impl App {
             let texture_key = texture_path
                 .as_ref()
                 .and_then(|p| self.assets.texture_keys.get(p).copied().flatten());
-            let key = object_material_key(id);
             let state = (material.clone(), texture_path);
             if self.assets.materials.get(&key) != Some(&state) {
                 match renderer.sync_material(key, &material, texture_key) {
@@ -336,28 +479,8 @@ impl App {
 
     fn collect_draws(&self) -> (Vec<DrawItem>, [f32; 3], [f32; 3]) {
         let mut draws = Vec::new();
-        let mut light_dir = Vec3::new(0.5, 1.0, 0.7).normalize();
-        let mut light_color = Vec3::new(1.0, 0.97, 0.92);
-        for obj in &self.scene.objects {
-            if !self.scene.active_in_hierarchy(obj.id) {
-                continue;
-            }
-            if let Some(light) = obj.get::<Light>()
-                && light.kind == LightKind::Directional
-            {
-                light_dir = obj.transform().forward();
-                light_color = Vec3::from_array(light.color) * light.intensity;
-                break;
-            }
-        }
-        for obj in &self.scene.objects {
-            if !self.scene.active_in_hierarchy(obj.id) {
-                continue;
-            }
-            let Some(renderer) = obj.get::<MeshRenderer>() else {
-                continue;
-            };
-            let mesh = match &renderer.mesh {
+        for (key, renderer_component, model) in self.frame_objects() {
+            let mesh = match &renderer_component.mesh {
                 MeshSource::Primitive(MeshKind::Cube) => MESH_CUBE,
                 MeshSource::Primitive(MeshKind::Sphere) => MESH_SPHERE,
                 MeshSource::Primitive(MeshKind::Plane) => MESH_PLANE,
@@ -366,22 +489,19 @@ impl App {
                     _ => continue,
                 },
             };
-            let material = if self
-                .assets
-                .materials
-                .contains_key(&object_material_key(obj.id))
-            {
-                object_material_key(obj.id)
+            let material = if self.assets.materials.contains_key(&key) {
+                key
             } else {
                 MATERIAL_DEFAULT
             };
             draws.push(DrawItem {
                 mesh,
                 material,
-                model: self.scene.world_matrix(obj.id),
+                model,
             });
         }
-        (draws, light_dir.to_array(), light_color.to_array())
+        let (light_dir, light_color) = self.light_params();
+        (draws, light_dir, light_color)
     }
 
     fn asset_files(&self) -> Vec<String> {
@@ -482,6 +602,22 @@ impl App {
                                 .color(MUTED)
                                 .small(),
                         );
+                        if self.play.is_some() {
+                            if ui.button(RichText::new("Stop").color(TEXT)).clicked() {
+                                deferred.push(Deferred::Stop);
+                            }
+                            let pause_label = if self.play.as_ref().is_some_and(|p| p.paused) {
+                                "Resume"
+                            } else {
+                                "Pause"
+                            };
+                            if ui.button(RichText::new(pause_label).color(TEXT)).clicked() {
+                                deferred.push(Deferred::TogglePause);
+                            }
+                            ui.label(RichText::new("Playing").color(ACCENT).strong());
+                        } else if ui.button(RichText::new("Play").color(TEXT)).clicked() {
+                            deferred.push(Deferred::Play);
+                        }
                     });
                 });
             });
@@ -710,6 +846,16 @@ impl App {
         }
 
         let capture = self.shot_path.is_some() && self.frame + 1 >= self.shot_frame;
+        if let Some(play) = &mut self.play
+            && !play.paused
+        {
+            let step = if self.shot_path.is_some() {
+                1.0 / 60.0
+            } else {
+                dt.min(0.05)
+            };
+            play.engine.update(step);
+        }
         let Some(mut renderer) = self.renderer.take() else {
             return;
         };
@@ -764,6 +910,22 @@ fn header_ui(
     match component {
         Component::Transform(t) => transform_ui(ui, t),
         Component::MeshRenderer(m) => mesh_renderer_ui(ui, m, id, deferred),
+        Component::Script(script) => {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Script").color(MUTED));
+                ui.add(
+                    egui::TextEdit::singleline(&mut script.script)
+                        .hint_text("assets/scripts/spin.lua")
+                        .desired_width(f32::INFINITY),
+                );
+            });
+            if ui
+                .button(RichText::new("Remove").color(MUTED).small())
+                .clicked()
+            {
+                deferred.push(Deferred::DeleteComponent(id, ComponentKind::Script));
+            }
+        }
         Component::Camera(c) => {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Field of View").color(MUTED));

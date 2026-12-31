@@ -1,0 +1,360 @@
+//! Rust gameplay plugin ABI and the Unity-shaped `Behaviour` SDK for cdylib scripts.
+
+use std::ffi::c_void;
+
+use fabr_math::Vec3;
+
+use crate::runtime::Op;
+use crate::value::Value;
+
+pub const ABI_VERSION: u32 = 1;
+
+pub const KIND_NIL: u32 = 0;
+pub const KIND_BOOL: u32 = 1;
+pub const KIND_NUM: u32 = 2;
+pub const KIND_VEC3: u32 = 3;
+pub const KIND_HANDLE: u32 = 4;
+pub const KIND_STR: u32 = 5;
+
+/// C ABI value. `ptr`/`len` carry string bytes (valid for the duration of the call).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FabrVal {
+    pub kind: u32,
+    pub num: f64,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub ptr: *const u8,
+    pub len: u32,
+}
+
+impl FabrVal {
+    pub const fn nil() -> Self {
+        Self {
+            kind: KIND_NIL,
+            num: 0.0,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            ptr: std::ptr::null(),
+            len: 0,
+        }
+    }
+}
+
+/// The engine passes this to every plugin entry point; `userdata` is only valid during the call.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FabrHost {
+    pub userdata: *mut c_void,
+    pub call: unsafe extern "C" fn(
+        userdata: *mut c_void,
+        op: u32,
+        args: *const FabrVal,
+        argc: u32,
+        out: *mut FabrVal,
+    ) -> i32,
+}
+
+/// Unity-shaped behaviour hooks: `Start` once, `Update` every frame.
+pub trait Behaviour: Send + 'static {
+    fn new(ctx: &Context<'_>) -> Self
+    where
+        Self: Sized;
+    fn start(&mut self, _ctx: &Context<'_>) {}
+    fn update(&mut self, ctx: &Context<'_>, dt: f32);
+}
+
+pub struct Context<'a> {
+    host: &'a FabrHost,
+    handle: u64,
+}
+
+pub struct TransformAccess<'a, 'b> {
+    ctx: &'a Context<'b>,
+    handle: u64,
+}
+
+impl<'a> Context<'a> {
+    /// # Safety
+    /// `host` must be a valid pointer for the duration of the call.
+    pub unsafe fn from_raw(host: *const FabrHost, handle: u64) -> Self {
+        Self {
+            host: unsafe { &*host },
+            handle,
+        }
+    }
+
+    /// Own game object handle (the object the behaviour is attached to).
+    pub fn handle(&self) -> u64 {
+        self.handle
+    }
+
+    pub fn log(&self, msg: impl AsRef<str>) {
+        let _ = self.call(Op::Log, &[Value::Str(msg.as_ref().to_owned())]);
+    }
+
+    /// Unity: `GameObject.Find`.
+    pub fn find(&self, name: &str) -> Option<u64> {
+        match self.call(Op::FindObject, &[Value::Str(name.to_owned())]) {
+            Ok(Value::Handle(h)) => Some(h),
+            _ => None,
+        }
+    }
+
+    pub fn object_name(&self) -> String {
+        self.name(self.handle)
+    }
+
+    pub fn name(&self, handle: u64) -> String {
+        match self.call(Op::GetName, &[Value::Handle(handle)]) {
+            Ok(Value::Str(s)) => s,
+            _ => String::new(),
+        }
+    }
+
+    pub fn set_name(&self, handle: u64, name: &str) {
+        let _ = self.call(
+            Op::SetName,
+            &[Value::Handle(handle), Value::Str(name.to_owned())],
+        );
+    }
+
+    pub fn destroy(&self, handle: u64) {
+        let _ = self.call(Op::Destroy, &[Value::Handle(handle)]);
+    }
+
+    /// Own transform (`transform` in Unity).
+    pub fn transform(&self) -> TransformAccess<'_, 'a> {
+        TransformAccess {
+            ctx: self,
+            handle: self.handle,
+        }
+    }
+
+    pub fn transform_of(&self, handle: u64) -> TransformAccess<'_, 'a> {
+        TransformAccess { ctx: self, handle }
+    }
+
+    fn call(&self, op: Op, args: &[Value]) -> Result<Value, ()> {
+        let mut storage: Vec<(FabrVal, Option<Vec<u8>>)> = Vec::with_capacity(args.len());
+        for value in args {
+            storage.push(match value {
+                Value::Nil => (FabrVal::nil(), None),
+                Value::Bool(b) => (
+                    FabrVal {
+                        kind: KIND_BOOL,
+                        num: if *b { 1.0 } else { 0.0 },
+                        ..FabrVal::nil()
+                    },
+                    None,
+                ),
+                Value::Num(n) => (
+                    FabrVal {
+                        kind: KIND_NUM,
+                        num: *n,
+                        ..FabrVal::nil()
+                    },
+                    None,
+                ),
+                Value::Vec3([x, y, z]) => (
+                    FabrVal {
+                        kind: KIND_VEC3,
+                        x: f64::from(*x),
+                        y: f64::from(*y),
+                        z: f64::from(*z),
+                        ..FabrVal::nil()
+                    },
+                    None,
+                ),
+                Value::Handle(h) => (
+                    FabrVal {
+                        kind: KIND_HANDLE,
+                        num: *h as f64,
+                        ..FabrVal::nil()
+                    },
+                    None,
+                ),
+                Value::Str(s) => {
+                    let bytes = s.as_bytes().to_vec();
+                    (
+                        FabrVal {
+                            kind: KIND_STR,
+                            ptr: bytes.as_ptr(),
+                            len: bytes.len() as u32,
+                            ..FabrVal::nil()
+                        },
+                        Some(bytes),
+                    )
+                }
+            });
+        }
+        // Strings must point at their stored buffers, not the temporary locals above.
+        for (slot, bytes) in storage.iter_mut() {
+            if let Some(bytes) = bytes {
+                slot.ptr = bytes.as_ptr();
+                slot.len = bytes.len() as u32;
+            }
+        }
+        let vals: Vec<FabrVal> = storage.iter().map(|(v, _)| *v).collect();
+        let mut out = FabrVal::nil();
+        let rc = unsafe {
+            (self.host.call)(
+                self.host.userdata,
+                op as u32,
+                vals.as_ptr(),
+                vals.len() as u32,
+                &mut out,
+            )
+        };
+        if rc != 0 {
+            return Err(());
+        }
+        let value = match out.kind {
+            KIND_BOOL => Value::Bool(out.num != 0.0),
+            KIND_NUM => Value::Num(out.num),
+            KIND_VEC3 => Value::Vec3([out.x as f32, out.y as f32, out.z as f32]),
+            KIND_HANDLE => Value::Handle(out.num as u64),
+            KIND_STR => {
+                let bytes = if out.ptr.is_null() || out.len == 0 {
+                    &[][..]
+                } else {
+                    unsafe { std::slice::from_raw_parts(out.ptr, out.len as usize) }
+                };
+                Value::Str(String::from_utf8_lossy(bytes).into_owned())
+            }
+            _ => Value::Nil,
+        };
+        Ok(value)
+    }
+}
+
+impl TransformAccess<'_, '_> {
+    /// Unity: `Transform.position` (root objects; local transform).
+    pub fn position(&self) -> Vec3 {
+        match self
+            .ctx
+            .call(Op::GetPosition, &[Value::Handle(self.handle)])
+        {
+            Ok(Value::Vec3(v)) => Vec3::from_array(v),
+            _ => Vec3::ZERO,
+        }
+    }
+
+    pub fn set_position(&self, position: Vec3) {
+        let _ = self.ctx.call(
+            Op::SetPosition,
+            &[Value::Handle(self.handle), vec3(position)],
+        );
+    }
+
+    /// Euler degrees (Unity inspector rotation).
+    pub fn rotation_euler(&self) -> Vec3 {
+        match self
+            .ctx
+            .call(Op::GetRotationEuler, &[Value::Handle(self.handle)])
+        {
+            Ok(Value::Vec3(v)) => Vec3::from_array(v),
+            _ => Vec3::ZERO,
+        }
+    }
+
+    pub fn set_rotation_euler(&self, euler: Vec3) {
+        let _ = self.ctx.call(
+            Op::SetRotationEuler,
+            &[Value::Handle(self.handle), vec3(euler)],
+        );
+    }
+
+    pub fn scale(&self) -> Vec3 {
+        match self.ctx.call(Op::GetScale, &[Value::Handle(self.handle)]) {
+            Ok(Value::Vec3(v)) => Vec3::from_array(v),
+            _ => Vec3::ONE,
+        }
+    }
+
+    pub fn set_scale(&self, scale: Vec3) {
+        let _ = self
+            .ctx
+            .call(Op::SetScale, &[Value::Handle(self.handle), vec3(scale)]);
+    }
+
+    pub fn translate(&self, delta: Vec3) {
+        let _ = self
+            .ctx
+            .call(Op::Translate, &[Value::Handle(self.handle), vec3(delta)]);
+    }
+
+    pub fn rotate(&self, euler: Vec3) {
+        let _ = self
+            .ctx
+            .call(Op::Rotate, &[Value::Handle(self.handle), vec3(euler)]);
+    }
+}
+
+fn vec3(v: Vec3) -> Value {
+    Value::Vec3(v.to_array())
+}
+
+/// Exports the behaviour at `$ty` as the plugin entry points the engine resolves by symbol.
+#[macro_export]
+macro_rules! export_behaviour {
+    ($ty:ty) => {
+        static __FABR_INSTANCES: std::sync::Mutex<Vec<Option<Box<dyn $crate::plugin::Behaviour>>>> =
+            std::sync::Mutex::new(Vec::new());
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn fabr_plugin_abi() -> u32 {
+            $crate::plugin::ABI_VERSION
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn fabr_plugin_create(
+            host: *const $crate::plugin::FabrHost,
+            object: u64,
+        ) -> u64 {
+            let ctx = unsafe { $crate::plugin::Context::from_raw(host, object) };
+            let behaviour = <$ty as $crate::plugin::Behaviour>::new(&ctx);
+            let mut list = __FABR_INSTANCES.lock().unwrap();
+            let id = list.len() as u64;
+            list.push(Some(Box::new(behaviour)));
+            id
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn fabr_plugin_start(
+            id: u64,
+            host: *const $crate::plugin::FabrHost,
+            object: u64,
+        ) {
+            let ctx = unsafe { $crate::plugin::Context::from_raw(host, object) };
+            let mut list = __FABR_INSTANCES.lock().unwrap();
+            if let Some(Some(behaviour)) = list.get_mut(id as usize) {
+                behaviour.start(&ctx);
+            }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn fabr_plugin_update(
+            id: u64,
+            host: *const $crate::plugin::FabrHost,
+            object: u64,
+            dt: f32,
+        ) {
+            let ctx = unsafe { $crate::plugin::Context::from_raw(host, object) };
+            let mut list = __FABR_INSTANCES.lock().unwrap();
+            if let Some(Some(behaviour)) = list.get_mut(id as usize) {
+                behaviour.update(&ctx, dt);
+            }
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn fabr_plugin_destroy(id: u64) {
+            let mut list = __FABR_INSTANCES.lock().unwrap();
+            if let Some(slot) = list.get_mut(id as usize) {
+                *slot = None;
+            }
+        }
+    };
+}
