@@ -436,3 +436,8 @@ Suite: 140 tests pass, clippy/fmt clean.
 
 Suite: clippy/fmt clean, all workspace tests pass. Bench (light desktop load): 10k 0.824 ms,
 1M 15.32 ms (previous 14.6-15.3 ms range; no regression).
+- PR-Agent follow-up (#12): closed hostfxr context right after `hostfxr_get_runtime_delegate`
+  (`7cd0222`); cached `Camera.main` lookup per world revision and used the `World` children
+  index for `DetachChildren` (no per-call whole-world scans in those ops). Tests:
+  `runtime_camera_and_light_ops` covers active-toggle cache invalidation. Bench: 10k 0.811 ms,
+  1M 15.41 ms.

@@ -207,6 +207,12 @@ impl World {
         self.objects.iter()
     }
 
+    pub fn children(&self, handle: Handle<WorldObject>) -> &[Handle<WorldObject>] {
+        self.children
+            .get(&handle)
+            .map_or(&[], |children| children.as_slice())
+    }
+
     pub fn object(&self, handle: Handle<WorldObject>) -> Option<&WorldObject> {
         self.objects.get(handle)
     }

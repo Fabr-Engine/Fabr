@@ -430,6 +430,7 @@ pub struct RuntimeState {
     pub logs: Vec<String>,
     pub audio: Arc<Mutex<Mixer>>,
     pub destroyed: Vec<u64>,
+    camera_cache: (u64, Option<Handle<WorldObject>>),
 }
 
 impl RuntimeState {
@@ -901,12 +902,7 @@ impl RuntimeState {
             Op::DetachChildren => {
                 let handle = self.arg_handle(args, 0)?;
                 let h = self.object(handle)?;
-                let children: Vec<Handle<WorldObject>> = self
-                    .world
-                    .objects()
-                    .filter(|(_, o)| o.parent == Some(h))
-                    .map(|(c, _)| c)
-                    .collect();
+                let children = self.world.children(h).to_vec();
                 for child in children {
                     self.world.set_parent(child, None, true);
                 }
@@ -1288,13 +1284,23 @@ impl RuntimeState {
                 Ok(Value::Nil)
             }
             Op::FindCamera => {
-                let found = self
-                    .world
-                    .objects()
-                    .find(|(h, o)| self.world.hierarchy_active(o) && self.world.has::<Camera>(*h))
-                    .map(|(h, _)| Value::Handle(h.bits()))
-                    .unwrap_or(Value::Nil);
-                Ok(found)
+                let revision = self.world.revision();
+                if self.camera_cache.0 != revision {
+                    let found = self
+                        .world
+                        .objects()
+                        .find(|(h, o)| {
+                            self.world.hierarchy_active(o) && self.world.has::<Camera>(*h)
+                        })
+                        .map(|(h, _)| h);
+                    self.camera_cache = (revision, found);
+                }
+                Ok(self
+                    .camera_cache
+                    .1
+                    .filter(|h| self.world.object(*h).is_some())
+                    .map(|h| Value::Handle(h.bits()))
+                    .unwrap_or(Value::Nil))
             }
             Op::SetCameraFieldOfView => {
                 let handle = self.arg_handle(args, 0)?;
@@ -1640,6 +1646,7 @@ impl Runtime {
                 logs: Vec::new(),
                 audio: Arc::new(Mutex::new(Mixer::default())),
                 destroyed: Vec::new(),
+                camera_cache: (u64::MAX, None),
             })),
         }
     }

@@ -1899,6 +1899,21 @@ public class Misc : FabrBehaviour
             Value::Handle(cam.bits())
         );
         rt.execute(
+            Op::SetActive,
+            &[Value::Handle(cam.bits()), Value::Bool(false)],
+        )
+        .unwrap();
+        assert_eq!(rt.execute(Op::FindCamera, &[]).unwrap(), Value::Nil);
+        rt.execute(
+            Op::SetActive,
+            &[Value::Handle(cam.bits()), Value::Bool(true)],
+        )
+        .unwrap();
+        assert_eq!(
+            rt.execute(Op::FindCamera, &[]).unwrap(),
+            Value::Handle(cam.bits())
+        );
+        rt.execute(
             Op::SetCameraFieldOfView,
             &[Value::Handle(cam.bits()), Value::Num(75.0)],
         )
