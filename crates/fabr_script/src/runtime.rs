@@ -113,6 +113,18 @@ pub enum Op {
     GetMouseButtonDown = 89,
     GetMouseButtonUp = 90,
     GetMousePosition = 91,
+    GetLastHitPoint = 92,
+    GetLastHitNormal = 93,
+    GetLastHitDistance = 94,
+    RaycastAllCount = 95,
+    RaycastAllGet = 96,
+    OverlapSphereCount = 97,
+    OverlapSphereGet = 98,
+    SetLayer = 99,
+    GetLayer = 100,
+    GetQueryHitPoint = 101,
+    GetQueryHitNormal = 102,
+    GetQueryHitDistance = 103,
 }
 
 impl Op {
@@ -209,6 +221,18 @@ impl Op {
             89 => Op::GetMouseButtonDown,
             90 => Op::GetMouseButtonUp,
             91 => Op::GetMousePosition,
+            92 => Op::GetLastHitPoint,
+            93 => Op::GetLastHitNormal,
+            94 => Op::GetLastHitDistance,
+            95 => Op::RaycastAllCount,
+            96 => Op::RaycastAllGet,
+            97 => Op::OverlapSphereCount,
+            98 => Op::OverlapSphereGet,
+            99 => Op::SetLayer,
+            100 => Op::GetLayer,
+            101 => Op::GetQueryHitPoint,
+            102 => Op::GetQueryHitNormal,
+            103 => Op::GetQueryHitDistance,
             _ => return None,
         })
     }
@@ -379,6 +403,9 @@ pub struct RuntimeState {
     pub frame_count: u64,
     pub started: Instant,
     pub input: InputState,
+    pub last_hit: Option<fabr_physics::RaycastHit>,
+    pub query_hits: Vec<fabr_physics::RaycastHit>,
+    pub overlap_hits: Vec<Handle<WorldObject>>,
     pub logs: Vec<String>,
     pub audio: Arc<Mutex<Mixer>>,
     pub destroyed: Vec<u64>,
@@ -569,17 +596,21 @@ impl RuntimeState {
                     .and_then(Value::as_vec3)
                     .ok_or_else(|| "Raycast: expected direction".to_owned())?;
                 let max_distance = args.get(2).and_then(Value::as_f64).unwrap_or(1000.0) as f32;
-                Ok(
-                    match fabr_physics::PhysicsWorld::raycast(
-                        &self.world,
-                        Vec3::from_array(origin),
-                        Vec3::from_array(direction),
-                        max_distance,
-                    ) {
-                        Some(hit) => Value::Handle(hit.object.bits()),
-                        None => Value::Nil,
-                    },
+                let mask = self.arg_mask(args, 3);
+                let hit = fabr_physics::PhysicsWorld::raycast_all(
+                    &self.world,
+                    Vec3::from_array(origin),
+                    Vec3::from_array(direction),
+                    max_distance,
+                    mask,
                 )
+                .into_iter()
+                .next();
+                self.last_hit = hit;
+                Ok(match hit {
+                    Some(hit) => Value::Handle(hit.object.bits()),
+                    None => Value::Nil,
+                })
             }
             Op::AudioPlay => {
                 let handle = self.arg_handle(args, 0)?;
@@ -810,6 +841,114 @@ impl RuntimeState {
                     .axis_raw(&name)
                     .ok_or_else(|| format!("GetAxisRaw: unknown axis {name}"))?;
                 Ok(Value::Num(f64::from(value)))
+            }
+            Op::GetQueryHitPoint => {
+                let index = args.first().and_then(Value::as_f64).unwrap_or(0.0).max(0.0) as usize;
+                let hit = self
+                    .query_hits
+                    .get(index)
+                    .ok_or_else(|| format!("GetQueryHitPoint: no hit at {index}"))?;
+                Ok(Value::Vec3(hit.point.to_array()))
+            }
+            Op::GetQueryHitNormal => {
+                let index = args.first().and_then(Value::as_f64).unwrap_or(0.0).max(0.0) as usize;
+                let hit = self
+                    .query_hits
+                    .get(index)
+                    .ok_or_else(|| format!("GetQueryHitNormal: no hit at {index}"))?;
+                Ok(Value::Vec3(hit.normal.to_array()))
+            }
+            Op::GetQueryHitDistance => {
+                let index = args.first().and_then(Value::as_f64).unwrap_or(0.0).max(0.0) as usize;
+                let hit = self
+                    .query_hits
+                    .get(index)
+                    .ok_or_else(|| format!("GetQueryHitDistance: no hit at {index}"))?;
+                Ok(Value::Num(f64::from(hit.distance)))
+            }
+            Op::GetLastHitPoint => {
+                let hit = self
+                    .last_hit
+                    .ok_or_else(|| "GetLastHitPoint: no raycast hit".to_owned())?;
+                Ok(Value::Vec3(hit.point.to_array()))
+            }
+            Op::GetLastHitNormal => {
+                let hit = self
+                    .last_hit
+                    .ok_or_else(|| "GetLastHitNormal: no raycast hit".to_owned())?;
+                Ok(Value::Vec3(hit.normal.to_array()))
+            }
+            Op::GetLastHitDistance => {
+                let hit = self
+                    .last_hit
+                    .ok_or_else(|| "GetLastHitDistance: no raycast hit".to_owned())?;
+                Ok(Value::Num(f64::from(hit.distance)))
+            }
+            Op::RaycastAllCount => {
+                let origin = args
+                    .first()
+                    .and_then(Value::as_vec3)
+                    .ok_or_else(|| "RaycastAll: expected origin".to_owned())?;
+                let direction = args
+                    .get(1)
+                    .and_then(Value::as_vec3)
+                    .ok_or_else(|| "RaycastAll: expected direction".to_owned())?;
+                let max_distance = args.get(2).and_then(Value::as_f64).unwrap_or(1000.0) as f32;
+                let mask = self.arg_mask(args, 3);
+                self.query_hits = fabr_physics::PhysicsWorld::raycast_all(
+                    &self.world,
+                    Vec3::from_array(origin),
+                    Vec3::from_array(direction),
+                    max_distance,
+                    mask,
+                );
+                Ok(Value::Num(self.query_hits.len() as f64))
+            }
+            Op::RaycastAllGet => {
+                let index = args.first().and_then(Value::as_f64).unwrap_or(0.0).max(0.0) as usize;
+                Ok(self
+                    .query_hits
+                    .get(index)
+                    .map(|h| Value::Handle(h.object.bits()))
+                    .unwrap_or(Value::Nil))
+            }
+            Op::OverlapSphereCount => {
+                let center = args
+                    .first()
+                    .and_then(Value::as_vec3)
+                    .ok_or_else(|| "OverlapSphere: expected center".to_owned())?;
+                let radius = args.get(1).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let mask = self.arg_mask(args, 2);
+                self.overlap_hits = fabr_physics::PhysicsWorld::overlap_sphere(
+                    &self.world,
+                    Vec3::from_array(center),
+                    radius,
+                    mask,
+                );
+                Ok(Value::Num(self.overlap_hits.len() as f64))
+            }
+            Op::OverlapSphereGet => {
+                let index = args.first().and_then(Value::as_f64).unwrap_or(0.0).max(0.0) as usize;
+                Ok(self
+                    .overlap_hits
+                    .get(index)
+                    .map(|h| Value::Handle(h.bits()))
+                    .unwrap_or(Value::Nil))
+            }
+            Op::SetLayer => {
+                let handle = self.arg_handle(args, 0)?;
+                let layer = args.get(1).and_then(Value::as_f64).unwrap_or(0.0);
+                if !(0.0..=31.0).contains(&layer) {
+                    return Err("SetLayer: expected a layer 0..31".to_owned());
+                }
+                let h = self.object(handle)?;
+                self.world.set_layer(h, layer as u32);
+                Ok(Value::Nil)
+            }
+            Op::GetLayer => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                Ok(Value::Num(f64::from(self.world.layer(h).unwrap_or(0))))
             }
             Op::GetMouseButton => {
                 let button = self.arg_button(args, 0)?;
@@ -1214,6 +1353,14 @@ impl RuntimeState {
         }
     }
 
+    fn arg_mask(&self, args: &[Value], index: usize) -> u32 {
+        match args.get(index).and_then(Value::as_f64) {
+            Some(v) if v.is_finite() && v >= 0.0 => v.min(f64::from(u32::MAX)) as u32,
+            Some(_) => 0,
+            None => u32::MAX,
+        }
+    }
+
     fn arg_button(&self, args: &[Value], index: usize) -> Result<usize, String> {
         let button = args.get(index).and_then(Value::as_f64).unwrap_or(0.0);
         if !(0.0..3.0).contains(&button) {
@@ -1352,6 +1499,9 @@ impl Runtime {
                 frame_count: 0,
                 started: Instant::now(),
                 input: InputState::default(),
+                last_hit: None,
+                query_hits: Vec::new(),
+                overlap_hits: Vec::new(),
                 logs: Vec::new(),
                 audio: Arc::new(Mutex::new(Mixer::default())),
                 destroyed: Vec::new(),

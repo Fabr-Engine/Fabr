@@ -86,6 +86,15 @@ pub trait Behaviour: Send + 'static {
     fn on_collision_exit(&mut self, _ctx: &Context<'_>, _other: u64) {}
 }
 
+/// Unity: `RaycastHit` (object handle, world point, surface normal, distance).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RaycastHitInfo {
+    pub object: u64,
+    pub point: Vec3,
+    pub normal: Vec3,
+    pub distance: f32,
+}
+
 pub struct Context<'a> {
     host: &'a FabrHost,
     handle: u64,
@@ -574,6 +583,113 @@ impl<'a> Context<'a> {
                 Value::Num(f64::from(height)),
             ],
         );
+    }
+
+    /// Unity: `RaycastHit` fields for a hit.
+    pub fn raycast_hit(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        layer_mask: u32,
+    ) -> Option<RaycastHitInfo> {
+        let Ok(Value::Handle(handle)) = self.call(
+            Op::Raycast,
+            &[
+                vec3(origin),
+                vec3(direction),
+                Value::Num(f64::from(max_distance)),
+                Value::Num(f64::from(layer_mask)),
+            ],
+        ) else {
+            return None;
+        };
+        let vec = |op: Op| match self.call(op, &[]) {
+            Ok(Value::Vec3(v)) => Vec3::from_array(v),
+            _ => Vec3::ZERO,
+        };
+        Some(RaycastHitInfo {
+            object: handle,
+            point: vec(Op::GetLastHitPoint),
+            normal: vec(Op::GetLastHitNormal),
+            distance: self.num(Op::GetLastHitDistance, &[]) as f32,
+        })
+    }
+
+    /// Unity: `Physics.RaycastAll`, nearest first.
+    pub fn raycast_all(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        layer_mask: u32,
+    ) -> Vec<RaycastHitInfo> {
+        let count = self.num(
+            Op::RaycastAllCount,
+            &[
+                vec3(origin),
+                vec3(direction),
+                Value::Num(f64::from(max_distance)),
+                Value::Num(f64::from(layer_mask)),
+            ],
+        ) as usize;
+        let mut hits = Vec::with_capacity(count);
+        for index in 0..count {
+            let idx = Value::Num(index as f64);
+            let Ok(Value::Handle(object)) =
+                self.call(Op::RaycastAllGet, std::slice::from_ref(&idx))
+            else {
+                break;
+            };
+            let point = match self.call(Op::GetQueryHitPoint, std::slice::from_ref(&idx)) {
+                Ok(Value::Vec3(v)) => Vec3::from_array(v),
+                _ => Vec3::ZERO,
+            };
+            let normal = match self.call(Op::GetQueryHitNormal, std::slice::from_ref(&idx)) {
+                Ok(Value::Vec3(v)) => Vec3::from_array(v),
+                _ => Vec3::ZERO,
+            };
+            let distance = self.num(Op::GetQueryHitDistance, &[idx]) as f32;
+            hits.push(RaycastHitInfo {
+                object,
+                point,
+                normal,
+                distance,
+            });
+        }
+        hits
+    }
+
+    /// Unity: `Physics.OverlapSphere`.
+    pub fn overlap_sphere(&self, center: Vec3, radius: f32, layer_mask: u32) -> Vec<u64> {
+        let count = self.num(
+            Op::OverlapSphereCount,
+            &[
+                vec3(center),
+                Value::Num(f64::from(radius)),
+                Value::Num(f64::from(layer_mask)),
+            ],
+        ) as usize;
+        let mut out = Vec::with_capacity(count);
+        for index in 0..count {
+            match self.call(Op::OverlapSphereGet, &[Value::Num(index as f64)]) {
+                Ok(Value::Handle(h)) => out.push(h),
+                _ => break,
+            }
+        }
+        out
+    }
+
+    /// Unity: `GameObject.layer` (runtime only, 0..31).
+    pub fn set_layer(&self, handle: u64, layer: u32) {
+        let _ = self.call(
+            Op::SetLayer,
+            &[Value::Handle(handle), Value::Num(f64::from(layer))],
+        );
+    }
+
+    pub fn layer(&self, handle: u64) -> u32 {
+        self.num(Op::GetLayer, &[Value::Handle(handle)]) as u32
     }
 
     /// Unity: `Camera.main` (first active object with a `Camera` component).

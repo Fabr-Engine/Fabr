@@ -247,3 +247,23 @@ Real Wayland display, vsync off, MAILBOX, 200 frames (1M) / 300 frames (10k), in
 - Benchmark note: the machine was running a game (LabyMod/Minecraft `java` ~200% CPU, GPU ~64%)
   during this period, so the 10k/1M numbers at the previous commit were noisy; re-measure when
   idle before treating them as a regression.
+
+## Coverage follow-up 6 — RaycastHit, RaycastAll, OverlapSphere, runtime layers
+
+- `fabr_world::WorldObject.layer: u32` (runtime only, default 0) with `set_layer`/`layer`.
+- `fabr_physics`: `colliders_filtered` by `(1 << layer) & mask`; `PhysicsWorld::raycast_all`
+  (sorted, non-trigger, layer mask) and `PhysicsWorld::overlap_sphere` (triggers included,
+  AABB/sphere distance test); `raycast` behaviour unchanged.
+- Ops 92-103: last hit point/normal/distance, RaycastAll count/get + per-hit detail,
+  OverlapSphere count/get, Set/GetLayer (0..31). Op::Raycast now accepts an optional layer mask
+  and uses the same nearest-hit path.
+- Lua: `Physics.RaycastHit`, `Physics.RaycastAll`, `Physics.OverlapSphere`, `GameObject.layer`;
+  C#: `RaycastHit`, overloads with `out RaycastHit`, `RaycastAll`, `OverlapSphere`,
+  `GameObject.layer`; Rust: `raycast_hit`, `raycast_all`, `overlap_sphere`, `set_layer`, `layer`,
+  `RaycastHitInfo`.
+- Tests: physics `raycast_all_and_overlap_sphere_with_layer_masks`; script
+  `runtime_raycast_hit_all_overlap_and_layers`, `lua_and_csharp_raycast_hit_queries`.
+  112 tests pass, clippy/fmt clean.
+- Docs: `docs/sdk/physics.md`; API coverage updated. Layers are not persisted in scene files.
+- Benchmark note: machine still busy (load average ~5, LabyMod/Minecraft running); will re-run
+  benchmarks when idle.

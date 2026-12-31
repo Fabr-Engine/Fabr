@@ -52,6 +52,9 @@ pub struct WorldObject {
     pub active: bool,
     pub parent: Option<Handle<WorldObject>>,
     pub source: Option<ObjectId>,
+    /// Runtime physics layer (0 by default); queries filter with a bit mask. Not persisted
+    /// in scene documents yet.
+    pub layer: u32,
 }
 
 trait Column: Send + Sync {
@@ -215,6 +218,7 @@ impl World {
             active: true,
             parent,
             source: None,
+            layer: 0,
         });
         let index = handle.index() as usize;
         for col in self.columns.values_mut() {
@@ -486,6 +490,7 @@ impl World {
             let new_handle = self.create_object(obj.name.clone(), parent);
             if let Some(new_obj) = self.objects.get_mut(new_handle) {
                 new_obj.active = obj.active;
+                new_obj.layer = obj.layer;
             }
             let from = original.index() as usize;
             let to = new_handle.index() as usize;
@@ -635,6 +640,19 @@ impl World {
             i += 1;
         }
         out
+    }
+
+    /// Sets the runtime physics layer of an object and returns it.
+    pub fn set_layer(&mut self, handle: Handle<WorldObject>, layer: u32) -> bool {
+        let Some(obj) = self.objects.get_mut(handle) else {
+            return false;
+        };
+        obj.layer = layer;
+        true
+    }
+
+    pub fn layer(&self, handle: Handle<WorldObject>) -> Option<u32> {
+        self.objects.get(handle).map(|o| o.layer)
     }
 
     /// Unity: `Transform.childCount`.

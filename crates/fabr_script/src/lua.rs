@@ -294,24 +294,181 @@ fn build_lua(runtime: &Runtime) -> mlua::Result<Lua> {
         "raycast",
         lua.create_function(
             move |_,
-                  (ox, oy, oz, dx, dy, dz, max): (f64, f64, f64, f64, f64, f64, f64)|
+                  (ox, oy, oz, dx, dy, dz, max, mask): (
+                f64,
+                f64,
+                f64,
+                f64,
+                f64,
+                f64,
+                Option<f64>,
+                Option<f64>,
+            )|
                   -> mlua::Result<Option<u64>> {
-                match rt
-                    .execute(
-                        Op::Raycast,
-                        &[
-                            Value::Vec3([ox as f32, oy as f32, oz as f32]),
-                            Value::Vec3([dx as f32, dy as f32, dz as f32]),
-                            Value::Num(max),
-                        ],
-                    )
-                    .map_err(rt_err)?
-                {
+                let mut args = vec![
+                    Value::Vec3([ox as f32, oy as f32, oz as f32]),
+                    Value::Vec3([dx as f32, dy as f32, dz as f32]),
+                    Value::Num(max.unwrap_or(1000.0)),
+                ];
+                if let Some(mask) = mask {
+                    args.push(Value::Num(mask));
+                }
+                match rt.execute(Op::Raycast, &args).map_err(rt_err)? {
                     Value::Handle(h) => Ok(Some(h)),
                     _ => Ok(None),
                 }
             },
         )?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "raycast_all_count",
+        lua.create_function(
+            move |_,
+                  (ox, oy, oz, dx, dy, dz, max, mask): (
+                f64,
+                f64,
+                f64,
+                f64,
+                f64,
+                f64,
+                Option<f64>,
+                Option<f64>,
+            )|
+                  -> mlua::Result<u32> {
+                let mut args = vec![
+                    Value::Vec3([ox as f32, oy as f32, oz as f32]),
+                    Value::Vec3([dx as f32, dy as f32, dz as f32]),
+                    Value::Num(max.unwrap_or(1000.0)),
+                ];
+                if let Some(mask) = mask {
+                    args.push(Value::Num(mask));
+                }
+                match rt.execute(Op::RaycastAllCount, &args).map_err(rt_err)? {
+                    Value::Num(n) => Ok(n as u32),
+                    _ => Ok(0),
+                }
+            },
+        )?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "raycast_all_get",
+        lua.create_function(move |_, index: u32| -> mlua::Result<Option<u64>> {
+            opt_handle(&rt, Op::RaycastAllGet, &[Value::Num(f64::from(index))])
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "overlap_sphere_count",
+        lua.create_function(
+            move |_,
+                  (x, y, z, radius, mask): (f64, f64, f64, f64, Option<f64>)|
+                  -> mlua::Result<u32> {
+                let mut args = vec![
+                    Value::Vec3([x as f32, y as f32, z as f32]),
+                    Value::Num(radius),
+                ];
+                if let Some(mask) = mask {
+                    args.push(Value::Num(mask));
+                }
+                match rt.execute(Op::OverlapSphereCount, &args).map_err(rt_err)? {
+                    Value::Num(n) => Ok(n as u32),
+                    _ => Ok(0),
+                }
+            },
+        )?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "overlap_sphere_get",
+        lua.create_function(move |_, index: u32| -> mlua::Result<Option<u64>> {
+            opt_handle(&rt, Op::OverlapSphereGet, &[Value::Num(f64::from(index))])
+        })?,
+    )?;
+    for (name, op) in [
+        ("query_hit_point", Op::GetQueryHitPoint),
+        ("query_hit_normal", Op::GetQueryHitNormal),
+    ] {
+        let rt = runtime.clone();
+        fabr.set(
+            name,
+            lua.create_function(move |_, index: u32| -> mlua::Result<(f64, f64, f64)> {
+                match rt
+                    .execute(op, &[Value::Num(f64::from(index))])
+                    .map_err(rt_err)?
+                {
+                    Value::Vec3([x, y, z]) => Ok((f64::from(x), f64::from(y), f64::from(z))),
+                    other => Err(rt_err(format!("{name}: unexpected {other:?}"))),
+                }
+            })?,
+        )?;
+    }
+    let rt = runtime.clone();
+    fabr.set(
+        "query_hit_distance",
+        lua.create_function(move |_, index: u32| -> mlua::Result<f64> {
+            Ok(
+                match rt
+                    .execute(Op::GetQueryHitDistance, &[Value::Num(f64::from(index))])
+                    .map_err(rt_err)?
+                {
+                    Value::Num(n) => n,
+                    _ => 0.0,
+                },
+            )
+        })?,
+    )?;
+    for (name, op) in [
+        ("last_hit_point", Op::GetLastHitPoint),
+        ("last_hit_normal", Op::GetLastHitNormal),
+    ] {
+        let rt = runtime.clone();
+        fabr.set(
+            name,
+            lua.create_function(move |_, ()| -> mlua::Result<(f64, f64, f64)> {
+                match rt.execute(op, &[]).map_err(rt_err)? {
+                    Value::Vec3([x, y, z]) => Ok((f64::from(x), f64::from(y), f64::from(z))),
+                    other => Err(rt_err(format!("{name}: unexpected {other:?}"))),
+                }
+            })?,
+        )?;
+    }
+    let rt = runtime.clone();
+    fabr.set(
+        "last_hit_distance",
+        lua.create_function(move |_, ()| -> mlua::Result<f64> {
+            Ok(
+                match rt.execute(Op::GetLastHitDistance, &[]).map_err(rt_err)? {
+                    Value::Num(n) => n,
+                    _ => 0.0,
+                },
+            )
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "set_layer",
+        lua.create_function(move |_, (h, layer): (u64, f64)| -> mlua::Result<()> {
+            rt.execute(Op::SetLayer, &[Value::Handle(h), Value::Num(layer)])
+                .map_err(rt_err)?;
+            Ok(())
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "get_layer",
+        lua.create_function(move |_, h: u64| -> mlua::Result<f64> {
+            Ok(
+                match rt
+                    .execute(Op::GetLayer, &[Value::Handle(h)])
+                    .map_err(rt_err)?
+                {
+                    Value::Num(n) => n,
+                    _ => 0.0,
+                },
+            )
+        })?,
     )?;
 
     let rt = runtime.clone();

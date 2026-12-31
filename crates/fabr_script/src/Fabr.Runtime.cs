@@ -579,6 +579,12 @@ namespace Fabr
 
         public Transform transform => new Transform(handle);
 
+        public int layer
+        {
+            get => (int)Native.Number1(100, handle);
+            set => Native.VoidNum(99, handle, value);
+        }
+
         public bool activeSelf => Native.Bool1(23, handle);
 
         public bool activeInHierarchy => Native.Bool1(24, handle);
@@ -1111,11 +1117,19 @@ namespace Fabr
         }
     }
 
+    public class RaycastHit
+    {
+        public GameObject gameObject;
+        public Vector3 point;
+        public Vector3 normal;
+        public float distance;
+    }
+
     public static class Physics
     {
-        public static bool Raycast(Vector3 origin, Vector3 direction, out GameObject other, float maxDistance = 1000f)
+        public static bool Raycast(Vector3 origin, Vector3 direction, out GameObject other, float maxDistance = 1000f, int layerMask = ~0)
         {
-            if (Native.Raycast(origin, direction, maxDistance, out ulong h))
+            if (Native.Raycast(origin, direction, maxDistance, layerMask, out ulong h))
             {
                 other = new GameObject(h);
                 return true;
@@ -1124,9 +1138,54 @@ namespace Fabr
             return false;
         }
 
-        public static bool Raycast(Vector3 origin, Vector3 direction, float maxDistance = 1000f)
+        public static bool Raycast(Vector3 origin, Vector3 direction, float maxDistance = 1000f, int layerMask = ~0)
         {
-            return Raycast(origin, direction, out _, maxDistance);
+            return Native.Raycast(origin, direction, maxDistance, layerMask, out _);
+        }
+
+        public static bool Raycast(Vector3 origin, Vector3 direction, out RaycastHit hit, float maxDistance = 1000f, int layerMask = ~0)
+        {
+            if (!Native.Raycast(origin, direction, maxDistance, layerMask, out ulong h))
+            {
+                hit = null;
+                return false;
+            }
+            hit = new RaycastHit
+            {
+                gameObject = new GameObject(h),
+                point = Native.GetVec(92, 0UL),
+                normal = Native.GetVec(93, 0UL),
+                distance = (float)Native.GetNumber(94),
+            };
+            return true;
+        }
+
+        public static RaycastHit[] RaycastAll(Vector3 origin, Vector3 direction, float maxDistance = 1000f, int layerMask = ~0)
+        {
+            int count = Native.RaycastAllCount(origin, direction, maxDistance, layerMask);
+            RaycastHit[] hits = new RaycastHit[count];
+            for (int i = 0; i < count; i++)
+            {
+                hits[i] = new RaycastHit
+                {
+                    gameObject = new GameObject(Native.RaycastAllGet(i)),
+                    point = Native.GetVecArg(101, i),
+                    normal = Native.GetVecArg(102, i),
+                    distance = (float)Native.GetNumberArg(103, i),
+                };
+            }
+            return hits;
+        }
+
+        public static GameObject[] OverlapSphere(Vector3 center, float radius, int layerMask = ~0)
+        {
+            int count = Native.OverlapSphereCount(center, radius, layerMask);
+            GameObject[] list = new GameObject[count];
+            for (int i = 0; i < count; i++)
+            {
+                list[i] = new GameObject(Native.OverlapSphereGet(i));
+            }
+            return list;
         }
     }
 
@@ -1287,7 +1346,7 @@ namespace Fabr
             Invoke(13, new[] { new FabrVal { kind = 4, num = h } });
         }
 
-        internal static bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, out ulong handle)
+        internal static bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, int layerMask, out ulong handle)
         {
             if (origin == null)
             {
@@ -1302,9 +1361,69 @@ namespace Fabr
                 new FabrVal { kind = 3, x = origin.x, y = origin.y, z = origin.z },
                 new FabrVal { kind = 3, x = direction.x, y = direction.y, z = direction.z },
                 new FabrVal { kind = 2, num = maxDistance },
+                new FabrVal { kind = 2, num = (uint)layerMask },
             });
             handle = r.kind == 4 ? (ulong)r.num : 0UL;
             return r.kind == 4;
+        }
+
+        internal static Vector3 GetVecArg(uint op, int arg)
+        {
+            FabrVal r = Invoke(op, new[] { new FabrVal { kind = 2, num = arg } });
+            return r.kind == 3 ? new Vector3((float)r.x, (float)r.y, (float)r.z) : new Vector3();
+        }
+
+        internal static double GetNumberArg(uint op, int arg)
+        {
+            FabrVal r = Invoke(op, new[] { new FabrVal { kind = 2, num = arg } });
+            return r.kind == 2 ? r.num : 0.0;
+        }
+
+        internal static int RaycastAllCount(Vector3 origin, Vector3 direction, float maxDistance, int layerMask)
+        {
+            if (origin == null)
+            {
+                origin = new Vector3();
+            }
+            if (direction == null)
+            {
+                direction = new Vector3();
+            }
+            FabrVal r = Invoke(95, new[]
+            {
+                new FabrVal { kind = 3, x = origin.x, y = origin.y, z = origin.z },
+                new FabrVal { kind = 3, x = direction.x, y = direction.y, z = direction.z },
+                new FabrVal { kind = 2, num = maxDistance },
+                new FabrVal { kind = 2, num = (uint)layerMask },
+            });
+            return r.kind == 2 ? (int)r.num : 0;
+        }
+
+        internal static ulong RaycastAllGet(int index)
+        {
+            FabrVal r = Invoke(96, new[] { new FabrVal { kind = 2, num = index } });
+            return r.kind == 4 ? (ulong)r.num : 0UL;
+        }
+
+        internal static int OverlapSphereCount(Vector3 center, float radius, int layerMask)
+        {
+            if (center == null)
+            {
+                center = new Vector3();
+            }
+            FabrVal r = Invoke(97, new[]
+            {
+                new FabrVal { kind = 3, x = center.x, y = center.y, z = center.z },
+                new FabrVal { kind = 2, num = radius },
+                new FabrVal { kind = 2, num = (uint)layerMask },
+            });
+            return r.kind == 2 ? (int)r.num : 0;
+        }
+
+        internal static ulong OverlapSphereGet(int index)
+        {
+            FabrVal r = Invoke(98, new[] { new FabrVal { kind = 2, num = index } });
+            return r.kind == 4 ? (ulong)r.num : 0UL;
         }
 
         internal static bool Instantiate(ulong h, out ulong handle)

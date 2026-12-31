@@ -783,6 +783,8 @@ gameobject_mt.__index = function(self, key)
     return wrap_transform(h)
   elseif key == "name" then
     return F.get_name(h)
+  elseif key == "layer" then
+    return F.get_layer(h)
   elseif key == "activeSelf" then
     return F.get_active_self(h)
   elseif key == "activeInHierarchy" then
@@ -836,6 +838,8 @@ end
 gameobject_mt.__newindex = function(self, key, value)
   if key == "name" then
     F.set_name(self._h, tostring(value))
+  elseif key == "layer" then
+    F.set_layer(self._h, value)
   else
     rawset(self, key, value)
   end
@@ -898,12 +902,40 @@ function __fabr_wrap(h)
 end
 
 Physics = {}
-function Physics.Raycast(origin, direction, maxDistance)
-  local h = F.raycast(origin.x, origin.y, origin.z, direction.x, direction.y, direction.z, maxDistance or 1000)
+local function wrap_hit(h, point, normal, distance)
+  return { object = wrap_gameobject(h), point = point, normal = normal, distance = distance }
+end
+function Physics.Raycast(origin, direction, maxDistance, layerMask)
+  local h = F.raycast(origin.x, origin.y, origin.z, direction.x, direction.y, direction.z, maxDistance or 1000, layerMask)
   if h == nil then
     return nil
   end
   return wrap_gameobject(h)
+end
+function Physics.RaycastHit(origin, direction, maxDistance, layerMask)
+  local h = F.raycast(origin.x, origin.y, origin.z, direction.x, direction.y, direction.z, maxDistance or 1000, layerMask)
+  if h == nil then
+    return nil
+  end
+  return wrap_hit(h, vec(F.last_hit_point()), vec(F.last_hit_normal()), F.last_hit_distance())
+end
+function Physics.RaycastAll(origin, direction, maxDistance, layerMask)
+  local count = F.raycast_all_count(origin.x, origin.y, origin.z, direction.x, direction.y, direction.z, maxDistance or 1000, layerMask)
+  local hits = {}
+  for i = 0, count - 1 do
+    local h = F.raycast_all_get(i)
+    hits[#hits + 1] = wrap_hit(h, vec(F.query_hit_point(i)), vec(F.query_hit_normal(i)), F.query_hit_distance(i))
+  end
+  return hits
+end
+function Physics.OverlapSphere(center, radius, layerMask)
+  local count = F.overlap_sphere_count(center.x, center.y, center.z, radius, layerMask)
+  local list = {}
+  for i = 0, count - 1 do
+    local h = F.overlap_sphere_get(i)
+    list[#list + 1] = wrap_gameobject(h)
+  end
+  return list
 end
 
 Object = {}

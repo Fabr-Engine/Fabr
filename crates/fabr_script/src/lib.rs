@@ -2603,4 +2603,223 @@ public class Mouse : FabrBehaviour
         assert!(logs.contains(&"cs left held".to_owned()), "{logs:?}");
         let _ = std::fs::remove_file(&cs_path);
     }
+    #[test]
+    fn runtime_raycast_hit_all_overlap_and_layers() {
+        use fabr_scene::BoxCollider;
+        let mut world = World::new();
+        let near = world.create_object("Near", None);
+        world.add_component(near, BoxCollider::default());
+        let far = world.create_object("Far", None);
+        world.add_component(far, BoxCollider::default());
+        world.get_mut::<Transform>(far).unwrap().position = Vec3::new(0.0, 0.0, -5.0);
+        world.set_layer(far, 2);
+        let rt = Runtime::new(world);
+        let origin = Value::Vec3([0.0, 0.0, 5.0]);
+        let dir = Value::Vec3([0.0, 0.0, -1.0]);
+
+        rt.execute(
+            Op::Raycast,
+            &[origin.clone(), dir.clone(), Value::Num(100.0)],
+        )
+        .unwrap();
+        let Value::Vec3(point) = rt.execute(Op::GetLastHitPoint, &[]).unwrap() else {
+            panic!("point");
+        };
+        assert!((point[2] - 0.5).abs() < 1e-4, "{point:?}");
+        let Value::Vec3(normal) = rt.execute(Op::GetLastHitNormal, &[]).unwrap() else {
+            panic!("normal");
+        };
+        assert!((normal[2] - 1.0).abs() < 1e-4, "{normal:?}");
+        let Value::Num(distance) = rt.execute(Op::GetLastHitDistance, &[]).unwrap() else {
+            panic!("distance");
+        };
+        assert!((distance - 4.5).abs() < 1e-4, "{distance}");
+
+        let Value::Num(count) = rt
+            .execute(
+                Op::RaycastAllCount,
+                &[origin.clone(), dir.clone(), Value::Num(100.0)],
+            )
+            .unwrap()
+        else {
+            panic!("count");
+        };
+        assert_eq!(count, 2.0);
+        assert_eq!(
+            rt.execute(Op::RaycastAllGet, &[Value::Num(0.0)]).unwrap(),
+            Value::Handle(near.bits())
+        );
+        let Value::Num(d2) = rt
+            .execute(Op::GetQueryHitDistance, &[Value::Num(1.0)])
+            .unwrap()
+        else {
+            panic!();
+        };
+        assert!((d2 - 9.5).abs() < 1e-4, "{d2}");
+
+        // Layer mask 1 << 2 only sees "Far".
+        let Value::Num(filtered) = rt
+            .execute(
+                Op::Raycast,
+                &[
+                    origin.clone(),
+                    dir.clone(),
+                    Value::Num(100.0),
+                    Value::Num(4.0),
+                ],
+            )
+            .map(|v| match v {
+                Value::Handle(h) => Value::Num(h as f64),
+                _ => Value::Num(-1.0),
+            })
+            .unwrap()
+        else {
+            panic!();
+        };
+        assert_eq!(filtered as u64, far.bits());
+
+        let Value::Num(overlap) = rt
+            .execute(
+                Op::OverlapSphereCount,
+                &[Value::Vec3([0.0, 0.0, 0.0]), Value::Num(1.0)],
+            )
+            .unwrap()
+        else {
+            panic!();
+        };
+        assert_eq!(overlap, 1.0);
+        assert_eq!(
+            rt.execute(Op::OverlapSphereGet, &[Value::Num(0.0)])
+                .unwrap(),
+            Value::Handle(near.bits())
+        );
+        rt.execute(Op::SetLayer, &[Value::Handle(near.bits()), Value::Num(5.0)])
+            .unwrap();
+        assert_eq!(
+            rt.execute(Op::GetLayer, &[Value::Handle(near.bits())])
+                .unwrap(),
+            Value::Num(5.0)
+        );
+        assert!(
+            rt.execute(
+                Op::SetLayer,
+                &[Value::Handle(near.bits()), Value::Num(40.0)]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn lua_and_csharp_raycast_hit_queries() {
+        use fabr_scene::BoxCollider;
+        let lua_path = temp_script(
+            "queries.lua",
+            r#"
+function Start()
+  local far = GameObject.Find("Far")
+  far.layer = 2
+  local hit = Physics.RaycastHit(Vector3(0, 0, 5), Vector3(0, 0, -1), 100)
+  Debug.Log(string.format("lua hit %s %.1f %.1f", hit.object.name, hit.distance, hit.point.z))
+  local all = Physics.RaycastAll(Vector3(0, 0, 5), Vector3(0, 0, -1), 100)
+  Debug.Log("lua all " .. #all .. " " .. all[1].object.name .. " " .. all[2].object.name)
+  local masked = Physics.RaycastAll(Vector3(0, 0, 5), Vector3(0, 0, -1), 100, 4)
+  Debug.Log("lua masked " .. #masked .. " " .. masked[1].object.name)
+  local near = GameObject.Find("Near")
+  local inside = Physics.OverlapSphere(Vector3(0, 0, 0), 1.0)
+  Debug.Log("lua overlap " .. #inside .. " " .. inside[1].name)
+  near.layer = 7
+  Debug.Log("lua layers " .. near.layer .. " " .. far.layer)
+end
+function Update() end
+"#,
+        );
+        let mut scene = Scene::new("q");
+        let near = scene.create_object("Near", None);
+        scene
+            .object_mut(near)
+            .unwrap()
+            .add_component(Component::BoxCollider(BoxCollider::default()));
+        let far = scene.create_object("Far", None);
+        {
+            let obj = scene.object_mut(far).unwrap();
+            obj.add_component(Component::BoxCollider(BoxCollider::default()));
+            obj.transform_mut().position = Vec3::new(0.0, 0.0, -5.0);
+        }
+        let runner = scene.create_object("Runner", None);
+        scene
+            .object_mut(runner)
+            .unwrap()
+            .add_component(Component::Script(ScriptComponent {
+                script: lua_path.to_string_lossy().into_owned(),
+            }));
+        let engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert!(
+            logs.contains(&"lua hit Near 4.5 0.5".to_owned()),
+            "{logs:?}"
+        );
+        assert!(logs.contains(&"lua all 2 Near Far".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"lua masked 1 Far".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"lua overlap 1 Near".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"lua layers 7.0 2.0".to_owned()), "{logs:?}");
+        let _ = std::fs::remove_file(&lua_path);
+
+        let cs_path = temp_script(
+            "Queries.cs",
+            r#"
+using System.Globalization;
+using Fabr;
+
+public class Queries : FabrBehaviour
+{
+    public override void Start()
+    {
+        RaycastHit hit;
+        bool ok = Physics.Raycast(new Vector3(0f, 0f, 5f), new Vector3(0f, 0f, -1f), out hit, 100f);
+        Debug.Log("cs hit " + ok + " " + hit.gameObject.name + " " + hit.distance.ToString("0.0", CultureInfo.InvariantCulture) + " " + hit.point.z.ToString("0.0", CultureInfo.InvariantCulture));
+        RaycastHit[] all = Physics.RaycastAll(new Vector3(0f, 0f, 5f), new Vector3(0f, 0f, -1f), 100f);
+        Debug.Log("cs all " + all.Length + " " + all[0].gameObject.name + " " + all[1].gameObject.name);
+        GameObject[] inside = Physics.OverlapSphere(Vector3.zero, 1f);
+        Debug.Log("cs overlap " + inside.Length + " " + inside[0].name);
+    }
+
+    public override void Update() { }
+}
+"#,
+        );
+        let mut scene = Scene::new("q");
+        let near = scene.create_object("Near", None);
+        scene
+            .object_mut(near)
+            .unwrap()
+            .add_component(Component::BoxCollider(BoxCollider::default()));
+        let far = scene.create_object("Far", None);
+        {
+            let obj = scene.object_mut(far).unwrap();
+            obj.add_component(Component::BoxCollider(BoxCollider::default()));
+            obj.transform_mut().position = Vec3::new(0.0, 0.0, -5.0);
+        }
+        let runner = scene.create_object("Runner", None);
+        scene
+            .object_mut(runner)
+            .unwrap()
+            .add_component(Component::Script(ScriptComponent {
+                script: cs_path.to_string_lossy().into_owned(),
+            }));
+        let engine = ScriptEngine::new(&scene);
+        if engine.errors().iter().any(|e| e.contains("dotnet")) {
+            let _ = std::fs::remove_file(&cs_path);
+            return;
+        }
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert!(
+            logs.contains(&"cs hit True Near 4.5 0.5".to_owned()),
+            "{logs:?}"
+        );
+        assert!(logs.contains(&"cs all 2 Near Far".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"cs overlap 1 Near".to_owned()), "{logs:?}");
+        let _ = std::fs::remove_file(&cs_path);
+    }
 }

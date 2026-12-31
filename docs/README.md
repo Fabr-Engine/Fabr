@@ -9,4 +9,5 @@
   - [Scenes and serialization](sdk/scenes.md)
   - [Prefabs](sdk/prefabs.md)
   - [Meshes, textures and materials](sdk/assets.md)
+- [Physics and queries](sdk/physics.md)
 - [Examples](../examples/README.md) and the [collect sample game](../examples/collect/README.md).

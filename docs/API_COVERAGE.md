@@ -13,7 +13,7 @@ the Notes column.
 | `Object` (name, Instantiate, Destroy) | done | `Object.Instantiate` / `Object.Destroy` in Lua, C#, Rust. Destroying a parent destroys its children. |
 | `Object.FindObjectOfType` / `FindObjectsOfType` | missing | |
 | `GameObject` (name, transform, activeSelf, SetActive, Find, AddComponent, GetComponent) | done | `Create` / `CreatePrimitive`, `SetActive`, `activeSelf`, `activeInHierarchy`, `AddComponent`, `RemoveComponent`, `HasComponent`, `GetComponent` for component classes; Find skips inactive objects. Docs: `docs/sdk/gameobjects.md`. |
-| `GameObject` tags and layers | missing | |
+| `GameObject` tags and layers | partial | Runtime `layer` 0..31 (`gameObject.layer`, physics query masks); no tags; layers are not persisted in scenes/prefabs. |
 | `GameObject.CompareTag` | missing | |
 | `Component` (`gameObject`, `transform`, `name`) | done | Component handles are the owning `GameObject` handle. |
 | `Behaviour.enabled` / `isActiveAndEnabled` | missing | |
@@ -88,7 +88,7 @@ the Notes column.
 | `Quaternion` | partial | Lua and C#: `identity`, `Euler`, `AngleAxis`, `*` (composition and vector rotation), `Inverse`, `Normalize`, `Slerp`, `LookRotation`. Transform setters still take Euler degrees; no Euler getter on Quaternion. |
 | `Mathf` | done | `Abs`..`SmoothStep` as listed in `docs/sdk/time_input_math.md`. |
 | `Matrix4x4` | missing | No script-facing matrix type. |
-| `Ray` / `RaycastHit` | partial | `Physics.Raycast` returns the hit `GameObject`; no hit point/normal/distance. |
+| `Ray` / `RaycastHit` | partial | `RaycastHit` with object, point, normal, distance in Lua/C#/Rust; no script `Ray` struct. |
 | `Bounds` | missing | |
 | `Color` | done | Lua and C# `Color` value type (constants, `Lerp`); material/sprite colour setters still take `Vector3` RGB. |
 | `Random` | partial | `value`, `Range` (int/float), `InitState`, `insideUnitCircle`, `onUnitSphere`, `insideUnitSphere`; no `rotation`. |
@@ -149,7 +149,7 @@ the Notes column.
 |---|---|---|
 | `Rigidbody` (velocity, kinematic, gravity, mass) | partial | `velocity` get/set and `AddForce` in Lua/C#/Rust (immediate `force/mass*fixedDeltaTime`); kinematic/gravity/mass from scene/editor; no continuous force accumulation, torque or inertia. |
 | `BoxCollider` / `SphereCollider` | done | Static push-out, triggers. |
-| `Physics.Raycast` | partial | Returns the hit object only; no `RaycastAll`, `SphereCast`, `OverlapSphere`, layers. |
+| `Physics.Raycast` | partial | `Raycast`, `RaycastAll`, `OverlapSphere` with layer masks and hit info in Lua/C#/Rust; no `SphereCast`/`CapsuleCast`/`CheckSphere`, no layer persistence. Docs: `docs/sdk/physics.md`. |
 | `Physics.gravity` | partial | Fixed -9.81, not writable. |
 | `OnTriggerEnter` / `OnTriggerExit` | done | |
 | Collisions / `OnCollisionEnter` | partial | `OnCollisionEnter/Stay/Exit` callbacks exist; contact solver is AABB push-out only (no dynamic-vs-dynamic, friction, restitution, contact points). |

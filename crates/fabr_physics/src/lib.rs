@@ -147,9 +147,16 @@ fn box_aabb(matrix: &Mat4, half: Vec3) -> Aabb {
 }
 
 fn colliders(world: &World) -> Vec<Collider> {
+    colliders_filtered(world, u32::MAX)
+}
+
+fn colliders_filtered(world: &World, layer_mask: u32) -> Vec<Collider> {
     let mut out = Vec::new();
-    for (handle, _) in world.objects() {
-        if !active_in_world(world, handle) {
+    for (handle, obj) in world.objects() {
+        if !active_in_world(world, handle)
+            || obj.layer >= 32
+            || (1u32 << obj.layer) & layer_mask == 0
+        {
             continue;
         }
         if let Some((shape, aabb, trigger)) = collider_shape(world, handle) {
@@ -309,6 +316,75 @@ impl PhysicsWorld {
             .into_iter()
             .filter(|e| e.kind != TriggerKind::Stay)
             .collect()
+    }
+
+    /// Unity: `Physics.RaycastAll`: every non-trigger collider along the ray, nearest first,
+    /// filtered by `layer_mask` (bit test against the object's runtime layer).
+    pub fn raycast_all(
+        world: &World,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        layer_mask: u32,
+    ) -> Vec<RaycastHit> {
+        let dir = direction.normalize_or_zero();
+        if dir == Vec3::ZERO || max_distance <= 0.0 {
+            return Vec::new();
+        }
+        let mut hits = Vec::new();
+        for collider in colliders_filtered(world, layer_mask) {
+            if collider.trigger {
+                continue;
+            }
+            let hit = match collider.shape {
+                Shape::Box => ray_aabb(origin, dir, &collider.aabb),
+                Shape::Sphere { radius } => ray_sphere(origin, dir, collider.aabb.center(), radius),
+            };
+            let Some((t, normal)) = hit else {
+                continue;
+            };
+            if t > max_distance {
+                continue;
+            }
+            hits.push(RaycastHit {
+                object: collider.object,
+                distance: t,
+                point: origin + dir * t,
+                normal,
+            });
+        }
+        hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+        hits
+    }
+
+    /// Unity: `Physics.OverlapSphere`: every active collider (triggers included) whose shape
+    /// touches the sphere, filtered by `layer_mask`.
+    pub fn overlap_sphere(
+        world: &World,
+        center: Vec3,
+        radius: f32,
+        layer_mask: u32,
+    ) -> Vec<Handle<WorldObject>> {
+        if radius < 0.0 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for collider in colliders_filtered(world, layer_mask) {
+            let aabb = &collider.aabb;
+            let closest = Vec3::new(
+                center.x.clamp(aabb.min.x, aabb.max.x),
+                center.y.clamp(aabb.min.y, aabb.max.y),
+                center.z.clamp(aabb.min.z, aabb.max.z),
+            );
+            let distance = match collider.shape {
+                Shape::Box => (center - closest).length(),
+                Shape::Sphere { radius: r } => (center - aabb.center()).length() - r,
+            };
+            if distance <= radius {
+                out.push(collider.object);
+            }
+        }
+        out
     }
 
     /// Advances the simulation by one fixed step. Returns trigger (Enter / Stay / Exit) and
@@ -913,5 +989,47 @@ mod tests {
             "{:?}",
             events.collisions
         );
+    }
+    #[test]
+    fn raycast_all_and_overlap_sphere_with_layer_masks() {
+        let mut world = World::new();
+        let near = world.create_object("Near", None);
+        world.add_component(near, BoxCollider::default());
+        let far = world.create_object("Far", None);
+        world.add_component(far, BoxCollider::default());
+        world.get_mut::<Transform>(far).unwrap().position = Vec3::new(0.0, 0.0, -5.0);
+        world.set_layer(far, 2);
+
+        let hits = PhysicsWorld::raycast_all(
+            &world,
+            Vec3::new(0.0, 0.0, 5.0),
+            Vec3::new(0.0, 0.0, -1.0),
+            100.0,
+            u32::MAX,
+        );
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].object, near);
+        assert_eq!(hits[1].object, far);
+        assert!(hits[0].distance < hits[1].distance);
+        assert!((hits[0].point - Vec3::new(0.0, 0.0, 0.5)).length() < 1e-4);
+        assert!((hits[0].normal - Vec3::new(0.0, 0.0, 1.0)).length() < 1e-4);
+
+        // Layer mask keeps only objects whose layer bit is set.
+        let only_far = PhysicsWorld::raycast_all(
+            &world,
+            Vec3::new(0.0, 0.0, 5.0),
+            Vec3::new(0.0, 0.0, -1.0),
+            100.0,
+            1 << 2,
+        );
+        assert_eq!(only_far.len(), 1);
+        assert_eq!(only_far[0].object, far);
+
+        let sphere = PhysicsWorld::overlap_sphere(&world, Vec3::ZERO, 1.0, u32::MAX);
+        assert_eq!(sphere, vec![near]);
+        let far_sphere =
+            PhysicsWorld::overlap_sphere(&world, Vec3::new(0.0, 0.0, -5.0), 1.0, 1 << 2);
+        assert_eq!(far_sphere, vec![far]);
+        assert!(PhysicsWorld::overlap_sphere(&world, Vec3::ZERO, 1.0, 1 << 2).is_empty());
     }
 }
