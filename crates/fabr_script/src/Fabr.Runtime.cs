@@ -20,12 +20,453 @@ namespace Fabr
 
         public static Vector3 zero => new Vector3(0f, 0f, 0f);
         public static Vector3 one => new Vector3(1f, 1f, 1f);
+        public static Vector3 up => new Vector3(0f, 1f, 0f);
+        public static Vector3 down => new Vector3(0f, -1f, 0f);
+        public static Vector3 left => new Vector3(-1f, 0f, 0f);
+        public static Vector3 right => new Vector3(1f, 0f, 0f);
+        public static Vector3 forward => new Vector3(0f, 0f, 1f);
+        public static Vector3 back => new Vector3(0f, 0f, -1f);
+
+        public float sqrMagnitude => x * x + y * y + z * z;
+        public float magnitude => (float)Math.Sqrt(sqrMagnitude);
+        public Vector3 normalized
+        {
+            get
+            {
+                float m = magnitude;
+                return m > 1e-6f ? new Vector3(x / m, y / m, z / m) : zero;
+            }
+        }
+
+        public void Set(float x, float y, float z) { this.x = x; this.y = y; this.z = z; }
+
+        public void Normalize()
+        {
+            Vector3 n = normalized;
+            x = n.x; y = n.y; z = n.z;
+        }
+
+        public static float Dot(Vector3 a, Vector3 b) => a.x * b.x + a.y * b.y + a.z * b.z;
+
+        public static Vector3 Cross(Vector3 a, Vector3 b) =>
+            new Vector3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
+
+        public static float Distance(Vector3 a, Vector3 b) => (a - b).magnitude;
+
+        public static Vector3 Lerp(Vector3 a, Vector3 b, float t)
+        {
+            t = Mathf.Clamp01(t);
+            return new Vector3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t);
+        }
+
+        public static Vector3 LerpUnclamped(Vector3 a, Vector3 b, float t) =>
+            new Vector3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t);
+
+        public static Vector3 MoveTowards(Vector3 a, Vector3 b, float maxDelta)
+        {
+            Vector3 d = b - a;
+            float m = d.magnitude;
+            if (m <= maxDelta || m == 0f)
+            {
+                return new Vector3(b.x, b.y, b.z);
+            }
+            return a + d / m * maxDelta;
+        }
+
+        public static Vector3 Min(Vector3 a, Vector3 b) =>
+            new Vector3(Math.Min(a.x, b.x), Math.Min(a.y, b.y), Math.Min(a.z, b.z));
+
+        public static Vector3 Max(Vector3 a, Vector3 b) =>
+            new Vector3(Math.Max(a.x, b.x), Math.Max(a.y, b.y), Math.Max(a.z, b.z));
+
+        public static Vector3 Scale(Vector3 a, Vector3 b) => new Vector3(a.x * b.x, a.y * b.y, a.z * b.z);
+
+        public static Vector3 ClampMagnitude(Vector3 v, float maxLength)
+        {
+            float m = v.magnitude;
+            return m > maxLength && m > 1e-6f ? v / m * maxLength : new Vector3(v.x, v.y, v.z);
+        }
+
+        public static float Angle(Vector3 a, Vector3 b)
+        {
+            float la = a.magnitude, lb = b.magnitude;
+            if (la < 1e-6f || lb < 1e-6f)
+            {
+                return 0f;
+            }
+            double d = Math.Max(-1.0, Math.Min(1.0, Dot(a, b) / (la * lb)));
+            return (float)(Math.Acos(d) * 180.0 / Math.PI);
+        }
+
+        public static Vector3 Project(Vector3 a, Vector3 b)
+        {
+            float d = Dot(b, b);
+            return d < 1e-9f ? zero : b * (Dot(a, b) / d);
+        }
+
+        public static Vector3 Reflect(Vector3 direction, Vector3 normal) =>
+            direction - normal * (2f * Dot(direction, normal));
+
+        public static Vector3 operator +(Vector3 a, Vector3 b) => new Vector3(a.x + b.x, a.y + b.y, a.z + b.z);
+        public static Vector3 operator -(Vector3 a, Vector3 b) => new Vector3(a.x - b.x, a.y - b.y, a.z - b.z);
+        public static Vector3 operator -(Vector3 a) => new Vector3(-a.x, -a.y, -a.z);
+        public static Vector3 operator *(Vector3 a, float d) => new Vector3(a.x * d, a.y * d, a.z * d);
+        public static Vector3 operator *(float d, Vector3 a) => new Vector3(a.x * d, a.y * d, a.z * d);
+        public static Vector3 operator *(Vector3 a, Vector3 b) => new Vector3(a.x * b.x, a.y * b.y, a.z * b.z);
+        public static Vector3 operator /(Vector3 a, float d) => new Vector3(a.x / d, a.y / d, a.z / d);
+        public static Vector3 operator /(Vector3 a, Vector3 b) => new Vector3(a.x / b.x, a.y / b.y, a.z / b.z);
+
+        public static bool operator ==(Vector3 a, Vector3 b)
+        {
+            if (ReferenceEquals(a, b))
+            {
+                return true;
+            }
+            if (a is null || b is null)
+            {
+                return false;
+            }
+            return a.x == b.x && a.y == b.y && a.z == b.z;
+        }
+
+        public static bool operator !=(Vector3 a, Vector3 b) => !(a == b);
+
+        public override bool Equals(object obj) => obj is Vector3 v && this == v;
+
+        public override int GetHashCode() => HashCode.Combine(x, y, z);
+
+        public override string ToString() => "(" + x + ", " + y + ", " + z + ")";
+    }
+
+    public class Vector2
+    {
+        public float x, y;
+
+        public Vector2() { }
+
+        public Vector2(float x, float y)
+        {
+            this.x = x;
+            this.y = y;
+        }
+
+        public static Vector2 zero => new Vector2(0f, 0f);
+        public static Vector2 one => new Vector2(1f, 1f);
+        public static Vector2 up => new Vector2(0f, 1f);
+        public static Vector2 down => new Vector2(0f, -1f);
+        public static Vector2 left => new Vector2(-1f, 0f);
+        public static Vector2 right => new Vector2(1f, 0f);
+
+        public float sqrMagnitude => x * x + y * y;
+        public float magnitude => (float)Math.Sqrt(sqrMagnitude);
+        public Vector2 normalized
+        {
+            get
+            {
+                float m = magnitude;
+                return m > 1e-6f ? new Vector2(x / m, y / m) : zero;
+            }
+        }
+
+        public static float Dot(Vector2 a, Vector2 b) => a.x * b.x + a.y * b.y;
+        public static float Distance(Vector2 a, Vector2 b) => (a - b).magnitude;
+        public static Vector2 Lerp(Vector2 a, Vector2 b, float t)
+        {
+            t = Mathf.Clamp01(t);
+            return new Vector2(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+        }
+
+        public static Vector2 operator +(Vector2 a, Vector2 b) => new Vector2(a.x + b.x, a.y + b.y);
+        public static Vector2 operator -(Vector2 a, Vector2 b) => new Vector2(a.x - b.x, a.y - b.y);
+        public static Vector2 operator -(Vector2 a) => new Vector2(-a.x, -a.y);
+        public static Vector2 operator *(Vector2 a, float d) => new Vector2(a.x * d, a.y * d);
+        public static Vector2 operator *(float d, Vector2 a) => new Vector2(a.x * d, a.y * d);
+        public static Vector2 operator /(Vector2 a, float d) => new Vector2(a.x / d, a.y / d);
+
+        public override string ToString() => "(" + x + ", " + y + ")";
+    }
+
+    public class Quaternion
+    {
+        public float x, y, z, w;
+
+        public Quaternion() { w = 1f; }
+
+        public Quaternion(float x, float y, float z, float w)
+        {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.w = w;
+        }
+
+        public static Quaternion identity => new Quaternion(0f, 0f, 0f, 1f);
+
+        public static Quaternion Euler(float x, float y, float z) => Euler(new Vector3(x, y, z));
+
+        public static Quaternion Euler(Vector3 euler)
+        {
+            float hx = euler.x * Mathf.Deg2Rad * 0.5f;
+            float hy = euler.y * Mathf.Deg2Rad * 0.5f;
+            float hz = euler.z * Mathf.Deg2Rad * 0.5f;
+            Quaternion qx = new Quaternion((float)Math.Sin(hx), 0f, 0f, (float)Math.Cos(hx));
+            Quaternion qy = new Quaternion(0f, (float)Math.Sin(hy), 0f, (float)Math.Cos(hy));
+            Quaternion qz = new Quaternion(0f, 0f, (float)Math.Sin(hz), (float)Math.Cos(hz));
+            return qy * (qx * qz);
+        }
+
+        public static Quaternion AngleAxis(float angleDegrees, Vector3 axis)
+        {
+            Vector3 n = axis.normalized;
+            float half = angleDegrees * Mathf.Deg2Rad * 0.5f;
+            float s = (float)Math.Sin(half);
+            return new Quaternion(n.x * s, n.y * s, n.z * s, (float)Math.Cos(half));
+        }
+
+        public static Quaternion Inverse(Quaternion q)
+        {
+            float n = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+            return n < 1e-12f ? identity : new Quaternion(-q.x / n, -q.y / n, -q.z / n, q.w / n);
+        }
+
+        public static Quaternion Normalize(Quaternion q)
+        {
+            float n = (float)Math.Sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+            return n < 1e-12f ? identity : new Quaternion(q.x / n, q.y / n, q.z / n, q.w / n);
+        }
+
+        public static Quaternion Slerp(Quaternion a, Quaternion b, float t)
+        {
+            t = Mathf.Clamp01(t);
+            float d = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+            float bx = b.x, by = b.y, bz = b.z, bw = b.w;
+            if (d < 0f)
+            {
+                d = -d;
+                bx = -bx; by = -by; bz = -bz; bw = -bw;
+            }
+            if (d > 0.9995f)
+            {
+                return Normalize(new Quaternion(
+                    a.x + (bx - a.x) * t, a.y + (by - a.y) * t, a.z + (bz - a.z) * t, a.w + (bw - a.w) * t));
+            }
+            double theta = Math.Acos(d);
+            double s = Math.Sin(theta);
+            double wa = Math.Sin((1.0 - t) * theta) / s;
+            double wb = Math.Sin(t * theta) / s;
+            return new Quaternion(
+                (float)(a.x * wa + bx * wb),
+                (float)(a.y * wa + by * wb),
+                (float)(a.z * wa + bz * wb),
+                (float)(a.w * wa + bw * wb));
+        }
+
+        public static Quaternion LookRotation(Vector3 forward)
+        {
+            forward = forward.normalized;
+            Vector3 up = Math.Abs(Vector3.Dot(forward, Vector3.up)) > 0.999f ? Vector3.forward : Vector3.up;
+            Vector3 right = Vector3.Cross(up, forward).normalized;
+            Vector3 trueUp = Vector3.Cross(forward, right);
+            float m00 = right.x, m01 = trueUp.x, m02 = forward.x;
+            float m10 = right.y, m11 = trueUp.y, m12 = forward.y;
+            float m20 = right.z, m21 = trueUp.z, m22 = forward.z;
+            float tr = m00 + m11 + m22;
+            float qx, qy, qz, qw;
+            if (tr > 0f)
+            {
+                float s = (float)Math.Sqrt(tr + 1.0) * 2f;
+                qw = 0.25f * s;
+                qx = (m21 - m12) / s;
+                qy = (m02 - m20) / s;
+                qz = (m10 - m01) / s;
+            }
+            else if (m00 > m11 && m00 > m22)
+            {
+                float s = (float)Math.Sqrt(1.0 + m00 - m11 - m22) * 2f;
+                qw = (m21 - m12) / s;
+                qx = 0.25f * s;
+                qy = (m01 + m10) / s;
+                qz = (m02 + m20) / s;
+            }
+            else if (m11 > m22)
+            {
+                float s = (float)Math.Sqrt(1.0 + m11 - m00 - m22) * 2f;
+                qw = (m02 - m20) / s;
+                qx = (m01 + m10) / s;
+                qy = 0.25f * s;
+                qz = (m12 + m21) / s;
+            }
+            else
+            {
+                float s = (float)Math.Sqrt(1.0 + m22 - m00 - m11) * 2f;
+                qw = (m10 - m01) / s;
+                qx = (m02 + m20) / s;
+                qy = (m12 + m21) / s;
+                qz = 0.25f * s;
+            }
+            return new Quaternion(qx, qy, qz, qw);
+        }
+
+        public static Quaternion operator *(Quaternion a, Quaternion b) =>
+            new Quaternion(
+                a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+                a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+                a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+                a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z);
+
+        public static Vector3 operator *(Quaternion q, Vector3 v)
+        {
+            float ux = q.x, uy = q.y, uz = q.z, s = q.w;
+            float cx = uy * v.z - uz * v.y;
+            float cy = uz * v.x - ux * v.z;
+            float cz = ux * v.y - uy * v.x;
+            float c2x = uy * cz - uz * cy;
+            float c2y = uz * cx - ux * cz;
+            float c2z = ux * cy - uy * cx;
+            return new Vector3(
+                v.x + 2f * (s * cx + c2x),
+                v.y + 2f * (s * cy + c2y),
+                v.z + 2f * (s * cz + c2z));
+        }
+    }
+
+    public static class Mathf
+    {
+        public const float PI = (float)Math.PI;
+        public const float Infinity = float.PositiveInfinity;
+        public const float NegativeInfinity = float.NegativeInfinity;
+        public const float Deg2Rad = PI / 180f;
+        public const float Rad2Deg = 180f / PI;
+        public const float Epsilon = 1e-6f;
+
+        public static float Abs(float v) => Math.Abs(v);
+        public static float Min(float a, float b) => Math.Min(a, b);
+        public static float Max(float a, float b) => Math.Max(a, b);
+        public static float Sin(float v) => (float)Math.Sin(v);
+        public static float Cos(float v) => (float)Math.Cos(v);
+        public static float Tan(float v) => (float)Math.Tan(v);
+        public static float Asin(float v) => (float)Math.Asin(v);
+        public static float Acos(float v) => (float)Math.Acos(v);
+        public static float Atan(float v) => (float)Math.Atan(v);
+        public static float Atan2(float y, float x) => (float)Math.Atan2(y, x);
+        public static float Sqrt(float v) => (float)Math.Sqrt(v);
+        public static float Pow(float f, float p) => (float)Math.Pow(f, p);
+        public static float Exp(float v) => (float)Math.Exp(v);
+        public static float Log(float v) => (float)Math.Log(v);
+        public static float Log10(float v) => (float)Math.Log10(v);
+        public static float Floor(float v) => (float)Math.Floor(v);
+        public static float Ceil(float v) => (float)Math.Ceiling(v);
+        public static float Round(float v) => (float)Math.Floor(v + 0.5f);
+        public static float Sign(float v) => v > 0f ? 1f : (v < 0f ? -1f : 0f);
+
+        public static float Clamp(float v, float min, float max) => v < min ? min : (v > max ? max : v);
+        public static float Clamp01(float v) => Clamp(v, 0f, 1f);
+        public static float Lerp(float a, float b, float t) => a + (b - a) * Clamp01(t);
+        public static float LerpUnclamped(float a, float b, float t) => a + (b - a) * t;
+        public static float InverseLerp(float a, float b, float v) => a == b ? 0f : Clamp01((v - a) / (b - a));
+        public static float MoveTowards(float current, float target, float maxDelta)
+        {
+            if (Math.Abs(target - current) <= maxDelta)
+            {
+                return target;
+            }
+            return current + Sign(target - current) * maxDelta;
+        }
+        public static float Repeat(float t, float length) => t - (float)Math.Floor(t / length) * length;
+        public static float PingPong(float t, float length)
+        {
+            t = Repeat(t, length * 2f);
+            return t > length ? length * 2f - t : t;
+        }
+        public static bool Approximately(float a, float b) =>
+            Math.Abs(b - a) < Math.Max(1e-6f * Math.Max(Math.Abs(a), Math.Abs(b)), 8f * 1.401298E-45f);
+        public static float SmoothStep(float from, float to, float t)
+        {
+            t = Clamp01(t);
+            return from + (to - from) * t * t * (3f - 2f * t);
+        }
+    }
+
+    public static class Random
+    {
+        private static System.Random rng = new System.Random(20261231);
+
+        public static void InitState(int seed) => rng = new System.Random(seed);
+
+        public static float value => (float)rng.NextDouble();
+
+        public static float Range(float min, float max) => min + (float)rng.NextDouble() * (max - min);
+
+        public static int Range(int min, int max) => min <= max ? rng.Next(min, max) : rng.Next(max, min);
+    }
+
+    public enum KeyCode
+    {
+        Backspace = 8,
+        Tab = 9,
+        Return = 13,
+        Escape = 27,
+        Space = 32,
+        Alpha0 = 48, Alpha1 = 49, Alpha2 = 50, Alpha3 = 51, Alpha4 = 52,
+        Alpha5 = 53, Alpha6 = 54, Alpha7 = 55, Alpha8 = 56, Alpha9 = 57,
+        A = 97, B = 98, C = 99, D = 100, E = 101, F = 102, G = 103, H = 104,
+        I = 105, J = 106, K = 107, L = 108, M = 109, N = 110, O = 111, P = 112,
+        Q = 113, R = 114, S = 115, T = 116, U = 117, V = 118, W = 119, X = 120,
+        Y = 121, Z = 122,
+        Delete = 127,
+        UpArrow = 273, DownArrow = 274, RightArrow = 275, LeftArrow = 276,
+        F1 = 282, F2 = 283, F3 = 284, F4 = 285, F5 = 286, F6 = 287,
+        F7 = 288, F8 = 289, F9 = 290, F10 = 291, F11 = 292, F12 = 293,
+        RightShift = 303, LeftShift = 304,
+        RightControl = 305, LeftControl = 306,
+        RightAlt = 307, LeftAlt = 308,
+    }
+
+    public static class Input
+    {
+        public static bool GetKey(KeyCode key) => Native.Key(51, (int)key);
+
+        public static bool GetKeyDown(KeyCode key) => Native.Key(52, (int)key);
+
+        public static bool GetKeyUp(KeyCode key) => Native.Key(53, (int)key);
+
+        public static float GetAxis(string name) => (float)Native.NumStr(54, name);
+
+        public static float GetAxisRaw(string name) => (float)Native.NumStr(55, name);
+
+        public static bool anyKey => Native.Void0(56);
+
+        public static bool anyKeyDown => Native.Void0(57);
     }
 
     public static class Time
     {
         public static float deltaTime;
         public static float time;
+        public static float fixedDeltaTime;
+        public static float fixedTime;
+        public static float unscaledDeltaTime;
+        public static float unscaledTime;
+        public static int frameCount;
+        public static float realtimeSinceStartup;
+
+        public static float timeScale
+        {
+            get => (float)Native.GetNumber(48);
+            set => Native.SetNum(47, value);
+        }
+
+        internal static void Refresh()
+        {
+            deltaTime = (float)Native.GetNumber(14);
+            time = (float)Native.GetNumber(15);
+            fixedDeltaTime = (float)Native.GetNumber(43);
+            fixedTime = (float)Native.GetNumber(44);
+            unscaledDeltaTime = (float)Native.GetNumber(45);
+            unscaledTime = (float)Native.GetNumber(46);
+            frameCount = (int)Native.GetNumber(49);
+            realtimeSinceStartup = (float)Native.GetNumber(50);
+        }
     }
 
     public static class Debug
@@ -640,6 +1081,41 @@ namespace Fabr
             return r.kind == 3 ? new Vector3((float)r.x, (float)r.y, (float)r.z) : new Vector3();
         }
 
+        internal static bool Key(uint op, int key)
+        {
+            FabrVal r = Invoke(op, new[] { new FabrVal { kind = 2, num = key } });
+            return r.kind == 1 && r.num != 0.0;
+        }
+
+        internal static bool Void0(uint op)
+        {
+            FabrVal r = Invoke(op, Array.Empty<FabrVal>());
+            return r.kind == 1 && r.num != 0.0;
+        }
+
+        internal static double NumStr(uint op, string s)
+        {
+            IntPtr alloc = IntPtr.Zero;
+            try
+            {
+                FabrVal sv = Str(ref alloc, s);
+                FabrVal r = Invoke(op, new[] { sv });
+                return r.kind == 2 ? r.num : 0.0;
+            }
+            finally
+            {
+                if (alloc != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(alloc);
+                }
+            }
+        }
+
+        internal static void SetNum(uint op, double v)
+        {
+            Invoke(op, new[] { new FabrVal { kind = 2, num = v } });
+        }
+
         internal static double GetNumber(uint op)
         {
             FabrVal r = Invoke(op, Array.Empty<FabrVal>());
@@ -721,8 +1197,7 @@ namespace Fabr
                 return;
             }
             Bind(host);
-            Time.deltaTime = 0f;
-            Time.time = (float)Native.GetNumber(15);
+            Time.Refresh();
             behaviour.Start();
         }
 
@@ -734,8 +1209,7 @@ namespace Fabr
                 return;
             }
             Bind(host);
-            Time.deltaTime = dt;
-            Time.time = (float)Native.GetNumber(15);
+            Time.Refresh();
             behaviour.FixedUpdate();
         }
 
@@ -766,8 +1240,7 @@ namespace Fabr
                 return;
             }
             Bind(host);
-            Time.deltaTime = dt;
-            Time.time = (float)Native.GetNumber(15);
+            Time.Refresh();
             behaviour.Update();
         }
 

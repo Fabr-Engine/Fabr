@@ -1,9 +1,11 @@
 //! Shared script runtime: the op table every language host executes against.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use fabr_audio::Mixer;
 use fabr_core::Handle;
@@ -62,6 +64,21 @@ pub enum Op {
     AddComponent = 40,
     RemoveComponent = 41,
     HasComponent = 42,
+    GetFixedDeltaTime = 43,
+    GetFixedTime = 44,
+    GetUnscaledDeltaTime = 45,
+    GetUnscaledTime = 46,
+    SetTimeScale = 47,
+    GetTimeScale = 48,
+    GetFrameCount = 49,
+    GetRealtimeSinceStartup = 50,
+    GetKey = 51,
+    GetKeyDown = 52,
+    GetKeyUp = 53,
+    GetAxis = 54,
+    GetAxisRaw = 55,
+    AnyKey = 56,
+    AnyKeyDown = 57,
 }
 
 impl Op {
@@ -109,8 +126,90 @@ impl Op {
             40 => Op::AddComponent,
             41 => Op::RemoveComponent,
             42 => Op::HasComponent,
+            43 => Op::GetFixedDeltaTime,
+            44 => Op::GetFixedTime,
+            45 => Op::GetUnscaledDeltaTime,
+            46 => Op::GetUnscaledTime,
+            47 => Op::SetTimeScale,
+            48 => Op::GetTimeScale,
+            49 => Op::GetFrameCount,
+            50 => Op::GetRealtimeSinceStartup,
+            51 => Op::GetKey,
+            52 => Op::GetKeyDown,
+            53 => Op::GetKeyUp,
+            54 => Op::GetAxis,
+            55 => Op::GetAxisRaw,
+            56 => Op::AnyKey,
+            57 => Op::AnyKeyDown,
             _ => return None,
         })
+    }
+}
+
+/// Keyboard state sampled by the runtime, in Unity `KeyCode` numbering.
+#[derive(Clone, Debug, Default)]
+pub struct InputState {
+    held: HashSet<u32>,
+    down: HashSet<u32>,
+    up: HashSet<u32>,
+}
+
+impl InputState {
+    /// Marks a key as pressed this frame (ignored if already held).
+    pub fn press(&mut self, key: u32) {
+        if self.held.insert(key) {
+            self.down.insert(key);
+        }
+    }
+
+    /// Marks a key as released this frame (ignored if not held).
+    pub fn release(&mut self, key: u32) {
+        if self.held.remove(&key) {
+            self.up.insert(key);
+        }
+    }
+
+    /// Clears the one-frame `down` / `up` sets after the scripts ran.
+    pub fn end_frame(&mut self) {
+        self.down.clear();
+        self.up.clear();
+    }
+
+    pub fn key(&self, key: u32) -> bool {
+        self.held.contains(&key)
+    }
+
+    pub fn key_down(&self, key: u32) -> bool {
+        self.down.contains(&key)
+    }
+
+    pub fn key_up(&self, key: u32) -> bool {
+        self.up.contains(&key)
+    }
+
+    pub fn any_key(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    pub fn any_key_down(&self) -> bool {
+        !self.down.is_empty()
+    }
+
+    /// Unity default axes: `"Horizontal"` (A/D, arrows) and `"Vertical"` (W/S, arrows).
+    /// Values are raw (-1, 0, 1); `GetAxis` smoothing is not implemented.
+    pub fn axis(&self, name: &str) -> Option<f32> {
+        let key = |k: u32| f32::from(self.key(k));
+        match name {
+            "Horizontal" => Some(key(100) + key(275) - key(97) - key(276)),
+            "Vertical" => Some(key(119) + key(273) - key(115) - key(274)),
+            _ => None,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.held.clear();
+        self.down.clear();
+        self.up.clear();
     }
 }
 
@@ -118,6 +217,14 @@ pub struct RuntimeState {
     pub world: World,
     pub time: f32,
     pub delta_time: f32,
+    pub unscaled_time: f32,
+    pub unscaled_delta_time: f32,
+    pub time_scale: f32,
+    pub fixed_delta_time: f32,
+    pub fixed_time: f32,
+    pub frame_count: u64,
+    pub started: Instant,
+    pub input: InputState,
     pub logs: Vec<String>,
     pub audio: Arc<Mutex<Mixer>>,
     pub destroyed: Vec<u64>,
@@ -507,6 +614,43 @@ impl RuntimeState {
                 let kind = self.arg_str(args, 1)?;
                 Ok(Value::Bool(self.has_component(h, &kind)?))
             }
+            Op::GetFixedDeltaTime => Ok(Value::Num(f64::from(self.fixed_delta_time))),
+            Op::GetFixedTime => Ok(Value::Num(f64::from(self.fixed_time))),
+            Op::GetUnscaledDeltaTime => Ok(Value::Num(f64::from(self.unscaled_delta_time))),
+            Op::GetUnscaledTime => Ok(Value::Num(f64::from(self.unscaled_time))),
+            Op::SetTimeScale => {
+                let scale = args.first().and_then(Value::as_f64).unwrap_or(1.0) as f32;
+                if !scale.is_finite() || scale < 0.0 {
+                    return Err("SetTimeScale: expected a non-negative number".to_owned());
+                }
+                self.time_scale = scale;
+                Ok(Value::Nil)
+            }
+            Op::GetTimeScale => Ok(Value::Num(f64::from(self.time_scale))),
+            Op::GetFrameCount => Ok(Value::Num(self.frame_count as f64)),
+            Op::GetRealtimeSinceStartup => Ok(Value::Num(self.started.elapsed().as_secs_f64())),
+            Op::GetKey => {
+                let key = self.arg_key(args, 0)?;
+                Ok(Value::Bool(self.input.key(key)))
+            }
+            Op::GetKeyDown => {
+                let key = self.arg_key(args, 0)?;
+                Ok(Value::Bool(self.input.key_down(key)))
+            }
+            Op::GetKeyUp => {
+                let key = self.arg_key(args, 0)?;
+                Ok(Value::Bool(self.input.key_up(key)))
+            }
+            Op::GetAxis | Op::GetAxisRaw => {
+                let name = self.arg_str(args, 0)?;
+                let value = self
+                    .input
+                    .axis(&name)
+                    .ok_or_else(|| format!("GetAxis: unknown axis {name}"))?;
+                Ok(Value::Num(f64::from(value)))
+            }
+            Op::AnyKey => Ok(Value::Bool(self.input.any_key())),
+            Op::AnyKeyDown => Ok(Value::Bool(self.input.any_key_down())),
             Op::AudioStop => {
                 let handle = self.arg_handle(args, 0)?;
                 let _ = self.object(handle)?;
@@ -544,6 +688,17 @@ impl RuntimeState {
                 Ok(Some(self.object(handle)?))
             }
         }
+    }
+
+    fn arg_key(&self, args: &[Value], index: usize) -> Result<u32, String> {
+        let code = args
+            .get(index)
+            .and_then(Value::as_f64)
+            .ok_or_else(|| "expected key code".to_owned())?;
+        if code < 0.0 || code > f64::from(u32::MAX) {
+            return Err(format!("invalid key code {code}"));
+        }
+        Ok(code as u32)
     }
 
     fn arg_bool(&self, args: &[Value], index: usize, default: bool) -> Result<bool, String> {
@@ -656,6 +811,14 @@ impl Runtime {
                 world,
                 time: 0.0,
                 delta_time: 0.0,
+                unscaled_time: 0.0,
+                unscaled_delta_time: 0.0,
+                time_scale: 1.0,
+                fixed_delta_time: 0.02,
+                fixed_time: 0.0,
+                frame_count: 0,
+                started: Instant::now(),
+                input: InputState::default(),
                 logs: Vec::new(),
                 audio: Arc::new(Mutex::new(Mixer::default())),
                 destroyed: Vec::new(),
@@ -671,10 +834,32 @@ impl Runtime {
         f(&mut self.state.borrow_mut())
     }
 
-    pub fn step(&self, dt: f32) {
+    /// Advances the frame clock. `raw_dt` is unscaled; `delta_time` and `time` are scaled by
+    /// `timeScale`, `frame_count` increments.
+    pub fn step(&self, raw_dt: f32) {
         let mut state = self.state.borrow_mut();
-        state.delta_time = dt;
-        state.time += dt;
+        state.unscaled_delta_time = raw_dt;
+        state.unscaled_time += raw_dt;
+        state.delta_time = raw_dt * state.time_scale;
+        state.time += state.delta_time;
+        state.frame_count += 1;
+    }
+
+    /// Applies a keyboard press to the input state (Unity `KeyCode` value).
+    pub fn input_press(&self, key: u32) {
+        self.state.borrow_mut().input.press(key);
+    }
+
+    pub fn input_release(&self, key: u32) {
+        self.state.borrow_mut().input.release(key);
+    }
+
+    pub fn input_end_frame(&self) {
+        self.state.borrow_mut().input.end_frame();
+    }
+
+    pub fn input_clear(&self) {
+        self.state.borrow_mut().input.clear();
     }
 
     pub fn raycast(

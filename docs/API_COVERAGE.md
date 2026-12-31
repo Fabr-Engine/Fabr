@@ -60,20 +60,20 @@ the Notes column.
 | Area | Status | Notes |
 |---|---|---|
 | `Time.deltaTime` / `Time.time` | done | |
-| `Time.fixedDeltaTime` / `Time.fixedTime` | missing | |
-| `Time.unscaledTime` / `Time.unscaledDeltaTime` | missing | |
-| `Time.timeScale` | missing | |
-| `Time.frameCount` | missing | |
-| `Time.realtimeSinceStartup` | missing | |
+| `Time.fixedDeltaTime` / `Time.fixedTime` | done | 0.02 s step; `fixedTime` sums fixed steps. |
+| `Time.unscaledTime` / `Time.unscaledDeltaTime` | done | Ignore `timeScale`. |
+| `Time.timeScale` | done | Scales `deltaTime`, physics and `FixedUpdate` cadence; non-negative. |
+| `Time.frameCount` | done | |
+| `Time.realtimeSinceStartup` | done | Seconds since the runtime started. |
 | `Time.maximumDeltaTime` | partial | Fixed at 0.3333 s, not writable. |
 
 ## Input
 
 | Area | Status | Notes |
 |---|---|---|
-| `Input.GetKey` / `GetKeyDown` / `GetKeyUp` | missing | |
-| `Input.GetAxis` / `GetAxisRaw` | missing | |
-| `Input.anyKey` / `anyKeyDown` | missing | |
+| `Input.GetKey` / `GetKeyDown` / `GetKeyUp` | done | Unity `KeyCode` numeric values (letters, digits, space, arrows, modifiers, F1–F12). Player window input; editor Play mode not wired yet. |
+| `Input.GetAxis` / `GetAxisRaw` | partial | `"Horizontal"`, `"Vertical"` (arrows + WASD), raw values (no smoothing); `"Mouse X"`/`"Mouse Y"` missing. |
+| `Input.anyKey` / `anyKeyDown` | done | |
 | `Input.GetMouseButton` / `mousePosition` | missing | |
 | `Input.GetButton` / joystick axes | missing | |
 | Touch input | missing | |
@@ -83,15 +83,15 @@ the Notes column.
 
 | Area | Status | Notes |
 |---|---|---|
-| `Vector3` | partial | Constructor and fields in Lua and C#; no operators or vector math methods. |
-| `Vector2` | partial | Rust/engine `Vec2`; Lua/C# `Vector2` missing. |
-| `Quaternion` | missing | |
-| `Mathf` | missing | |
+| `Vector3` | done | Operators, constants, `magnitude`/`normalized`, `Dot`, `Cross`, `Distance`, `Lerp`, `MoveTowards`, `Min`/`Max`, `Scale`, `ClampMagnitude`, `Angle`, `Project`, `Reflect`. Docs: `docs/sdk/time_input_math.md`. |
+| `Vector2` | partial | Lua (`Vector2`) and C# (`Vector2`): arithmetic, `magnitude`/`normalized`, `Dot`, `Distance`, `Lerp`. No per-component helpers (`Min`/`Max`/`Scale`). |
+| `Quaternion` | partial | Lua and C#: `identity`, `Euler`, `AngleAxis`, `*` (composition and vector rotation), `Inverse`, `Normalize`, `Slerp`, `LookRotation`. Transform setters still take Euler degrees; no Euler getter on Quaternion. |
+| `Mathf` | done | `Abs`..`SmoothStep` as listed in `docs/sdk/time_input_math.md`. |
 | `Matrix4x4` | missing | No script-facing matrix type. |
 | `Ray` / `RaycastHit` | partial | `Physics.Raycast` returns the hit `GameObject`; no hit point/normal/distance. |
 | `Bounds` | missing | |
 | `Color` | missing | Sprite/material colour is set through component fields. |
-| `Random` | missing | |
+| `Random` | partial | `value`, `Range` (int/float), `InitState`; no `insideUnitSphere`/`rotation`. |
 
 ## Scenes and serialization
 

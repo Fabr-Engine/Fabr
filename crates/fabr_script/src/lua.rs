@@ -4,15 +4,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use mlua::{Function, Lua, Table};
+use mlua::{Function, Lua};
 
 use crate::runtime::{Op, Runtime};
 use crate::value::Value;
-
-/// Ensures a bare number is a float where Lua hands us an integer.
-fn f64_arg(v: f32) -> f64 {
-    f64::from(v)
-}
 
 fn lua_err(err: mlua::Error) -> String {
     err.to_string()
@@ -65,13 +60,11 @@ impl LuaBehaviour {
         call_hook(&self.lua, "OnDestroy", ()).map_err(|e| format!("{}: {e}", self.path.display()))
     }
 
-    pub fn update(&self, runtime: &Runtime) -> Result<(), String> {
-        self.sync_time(runtime)?;
+    pub fn update(&self) -> Result<(), String> {
         call_hook(&self.lua, "Update", ()).map_err(|e| format!("{}: {e}", self.path.display()))
     }
 
-    pub fn fixed_update(&self, runtime: &Runtime) -> Result<(), String> {
-        self.sync_time(runtime)?;
+    pub fn fixed_update(&self) -> Result<(), String> {
         call_hook(&self.lua, "FixedUpdate", ()).map_err(|e| format!("{}: {e}", self.path.display()))
     }
 
@@ -84,17 +77,6 @@ impl LuaBehaviour {
             "OnTriggerExit"
         };
         call_hook(&self.lua, hook, other_go).map_err(|e| format!("{}: {e}", self.path.display()))
-    }
-
-    fn sync_time(&self, runtime: &Runtime) -> Result<(), String> {
-        let (time, delta) = runtime.with_state(|s| (s.time, s.delta_time));
-        let globals = self.lua.globals();
-        let time_table: Table = globals.get("Time").map_err(lua_err)?;
-        time_table
-            .set("deltaTime", f64_arg(delta))
-            .map_err(lua_err)?;
-        time_table.set("time", f64_arg(time)).map_err(lua_err)?;
-        Ok(())
     }
 
     pub fn changed(&self) -> bool {
@@ -539,6 +521,76 @@ fn build_lua(runtime: &Runtime) -> mlua::Result<Lua> {
         "has_component",
         lua.create_function(move |_, (h, kind): (u64, String)| -> mlua::Result<bool> {
             bool_ret(&rt, Op::HasComponent, &[Value::Handle(h), Value::Str(kind)])
+        })?,
+    )?;
+
+    for (name, op) in [
+        ("fixed_delta_time", Op::GetFixedDeltaTime),
+        ("fixed_time", Op::GetFixedTime),
+        ("unscaled_delta_time", Op::GetUnscaledDeltaTime),
+        ("unscaled_time", Op::GetUnscaledTime),
+        ("time_scale", Op::GetTimeScale),
+        ("frame_count", Op::GetFrameCount),
+        ("realtime_since_startup", Op::GetRealtimeSinceStartup),
+    ] {
+        let rt = runtime.clone();
+        fabr.set(
+            name,
+            lua.create_function(move |_, ()| -> mlua::Result<f64> {
+                Ok(match rt.execute(op, &[]).map_err(rt_err)? {
+                    Value::Num(n) => n,
+                    _ => 0.0,
+                })
+            })?,
+        )?;
+    }
+    let rt = runtime.clone();
+    fabr.set(
+        "set_time_scale",
+        lua.create_function(move |_, scale: f64| -> mlua::Result<()> {
+            rt.execute(Op::SetTimeScale, &[Value::Num(scale)])
+                .map_err(rt_err)?;
+            Ok(())
+        })?,
+    )?;
+    for (name, op) in [
+        ("get_key", Op::GetKey),
+        ("get_key_down", Op::GetKeyDown),
+        ("get_key_up", Op::GetKeyUp),
+    ] {
+        let rt = runtime.clone();
+        fabr.set(
+            name,
+            lua.create_function(move |_, key: u32| -> mlua::Result<bool> {
+                bool_ret(&rt, op, &[Value::Num(f64::from(key))])
+            })?,
+        )?;
+    }
+    let rt = runtime.clone();
+    fabr.set(
+        "get_axis",
+        lua.create_function(move |_, name: String| -> mlua::Result<f64> {
+            Ok(
+                match rt
+                    .execute(Op::GetAxis, &[Value::Str(name)])
+                    .map_err(rt_err)?
+                {
+                    Value::Num(n) => n,
+                    _ => 0.0,
+                },
+            )
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "any_key",
+        lua.create_function(move |_, ()| -> mlua::Result<bool> { bool_ret(&rt, Op::AnyKey, &[]) })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "any_key_down",
+        lua.create_function(move |_, ()| -> mlua::Result<bool> {
+            bool_ret(&rt, Op::AnyKeyDown, &[])
         })?,
     )?;
 

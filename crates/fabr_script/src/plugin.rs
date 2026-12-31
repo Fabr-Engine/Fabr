@@ -301,6 +301,94 @@ impl<'a> Context<'a> {
         )
     }
 
+    fn num(&self, op: Op, args: &[Value]) -> f64 {
+        match self.call(op, args) {
+            Ok(Value::Num(n)) => n,
+            _ => 0.0,
+        }
+    }
+
+    /// Unity: `Time.deltaTime` (scaled; fixed step inside `fixed_update`).
+    pub fn delta_time(&self) -> f32 {
+        self.num(Op::DeltaTime, &[]) as f32
+    }
+
+    /// Unity: `Time.time`.
+    pub fn time(&self) -> f32 {
+        self.num(Op::Time, &[]) as f32
+    }
+
+    pub fn fixed_delta_time(&self) -> f32 {
+        self.num(Op::GetFixedDeltaTime, &[]) as f32
+    }
+
+    pub fn fixed_time(&self) -> f32 {
+        self.num(Op::GetFixedTime, &[]) as f32
+    }
+
+    pub fn unscaled_delta_time(&self) -> f32 {
+        self.num(Op::GetUnscaledDeltaTime, &[]) as f32
+    }
+
+    pub fn unscaled_time(&self) -> f32 {
+        self.num(Op::GetUnscaledTime, &[]) as f32
+    }
+
+    /// Unity: `Time.timeScale`.
+    pub fn time_scale(&self) -> f32 {
+        self.num(Op::GetTimeScale, &[]) as f32
+    }
+
+    pub fn set_time_scale(&self, scale: f32) {
+        let _ = self.call(Op::SetTimeScale, &[Value::Num(f64::from(scale))]);
+    }
+
+    /// Unity: `Time.frameCount`.
+    pub fn frame_count(&self) -> u64 {
+        self.num(Op::GetFrameCount, &[]) as u64
+    }
+
+    /// Unity: `Time.realtimeSinceStartup`.
+    pub fn realtime_since_startup(&self) -> f32 {
+        self.num(Op::GetRealtimeSinceStartup, &[]) as f32
+    }
+
+    /// Unity: `Input.GetKey` (Unity `KeyCode` number, e.g. `119` for W).
+    pub fn key(&self, code: u32) -> bool {
+        matches!(
+            self.call(Op::GetKey, &[Value::Num(f64::from(code))]),
+            Ok(Value::Bool(true))
+        )
+    }
+
+    pub fn key_down(&self, code: u32) -> bool {
+        matches!(
+            self.call(Op::GetKeyDown, &[Value::Num(f64::from(code))]),
+            Ok(Value::Bool(true))
+        )
+    }
+
+    pub fn key_up(&self, code: u32) -> bool {
+        matches!(
+            self.call(Op::GetKeyUp, &[Value::Num(f64::from(code))]),
+            Ok(Value::Bool(true))
+        )
+    }
+
+    /// Unity: `Input.GetAxis` / `GetAxisRaw` for the built-in axes.
+    pub fn axis(&self, name: &str) -> f32 {
+        self.num(Op::GetAxis, &[Value::Str(name.to_owned())]) as f32
+    }
+
+    /// Unity: `Input.anyKey`.
+    pub fn any_key(&self) -> bool {
+        matches!(self.call(Op::AnyKey, &[]), Ok(Value::Bool(true)))
+    }
+
+    pub fn any_key_down(&self) -> bool {
+        matches!(self.call(Op::AnyKeyDown, &[]), Ok(Value::Bool(true)))
+    }
+
     /// Own transform (`transform` in Unity).
     pub fn transform(&self) -> TransformAccess<'_, 'a> {
         TransformAccess {

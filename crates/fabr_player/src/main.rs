@@ -20,8 +20,9 @@ use fabr_world::World;
 use serde::Deserialize;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::WindowEvent;
+use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 #[derive(Deserialize)]
@@ -764,6 +765,17 @@ impl ApplicationHandler for Player {
                     renderer.resize(size.width, size.height);
                 }
             }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let PhysicalKey::Code(code) = event.physical_key
+                    && let Some(key) = unity_keycode(code)
+                {
+                    let runtime = self.engine.runtime();
+                    match event.state {
+                        ElementState::Pressed => runtime.input_press(key),
+                        ElementState::Released => runtime.input_release(key),
+                    }
+                }
+            }
             WindowEvent::RedrawRequested => self.draw_frame(event_loop),
             _ => {}
         }
@@ -774,6 +786,77 @@ impl ApplicationHandler for Player {
             window.request_redraw();
         }
     }
+}
+
+/// Unity `KeyCode` value for a winit physical key.
+fn unity_keycode(code: KeyCode) -> Option<u32> {
+    Some(match code {
+        KeyCode::KeyA => 97,
+        KeyCode::KeyB => 98,
+        KeyCode::KeyC => 99,
+        KeyCode::KeyD => 100,
+        KeyCode::KeyE => 101,
+        KeyCode::KeyF => 102,
+        KeyCode::KeyG => 103,
+        KeyCode::KeyH => 104,
+        KeyCode::KeyI => 105,
+        KeyCode::KeyJ => 106,
+        KeyCode::KeyK => 107,
+        KeyCode::KeyL => 108,
+        KeyCode::KeyM => 109,
+        KeyCode::KeyN => 110,
+        KeyCode::KeyO => 111,
+        KeyCode::KeyP => 112,
+        KeyCode::KeyQ => 113,
+        KeyCode::KeyR => 114,
+        KeyCode::KeyS => 115,
+        KeyCode::KeyT => 116,
+        KeyCode::KeyU => 117,
+        KeyCode::KeyV => 118,
+        KeyCode::KeyW => 119,
+        KeyCode::KeyX => 120,
+        KeyCode::KeyY => 121,
+        KeyCode::KeyZ => 122,
+        KeyCode::Digit0 => 48,
+        KeyCode::Digit1 => 49,
+        KeyCode::Digit2 => 50,
+        KeyCode::Digit3 => 51,
+        KeyCode::Digit4 => 52,
+        KeyCode::Digit5 => 53,
+        KeyCode::Digit6 => 54,
+        KeyCode::Digit7 => 55,
+        KeyCode::Digit8 => 56,
+        KeyCode::Digit9 => 57,
+        KeyCode::Space => 32,
+        KeyCode::Enter => 13,
+        KeyCode::Escape => 27,
+        KeyCode::Tab => 9,
+        KeyCode::Backspace => 8,
+        KeyCode::Delete => 127,
+        KeyCode::ArrowUp => 273,
+        KeyCode::ArrowDown => 274,
+        KeyCode::ArrowRight => 275,
+        KeyCode::ArrowLeft => 276,
+        KeyCode::F1 => 282,
+        KeyCode::F2 => 283,
+        KeyCode::F3 => 284,
+        KeyCode::F4 => 285,
+        KeyCode::F5 => 286,
+        KeyCode::F6 => 287,
+        KeyCode::F7 => 288,
+        KeyCode::F8 => 289,
+        KeyCode::F9 => 290,
+        KeyCode::F10 => 291,
+        KeyCode::F11 => 292,
+        KeyCode::F12 => 293,
+        KeyCode::ShiftRight => 303,
+        KeyCode::ShiftLeft => 304,
+        KeyCode::ControlRight => 305,
+        KeyCode::ControlLeft => 306,
+        KeyCode::AltRight => 307,
+        KeyCode::AltLeft => 308,
+        _ => return None,
+    })
 }
 
 fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {

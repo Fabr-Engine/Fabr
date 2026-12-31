@@ -930,4 +930,230 @@ public class Lifecycle : FabrBehaviour
         assert_eq!(engine.script_count(), 0);
         let _ = std::fs::remove_file(&path);
     }
+    #[test]
+    fn runtime_time_and_input_ops() {
+        let rt = Runtime::new(World::new());
+        rt.step(0.05);
+        assert_eq!(rt.execute(Op::GetFrameCount, &[]).unwrap(), Value::Num(1.0));
+        assert!(
+            (match rt.execute(Op::Time, &[]).unwrap() {
+                Value::Num(n) => n,
+                _ => panic!(),
+            } - 0.05)
+                .abs()
+                < 1e-6
+        );
+        rt.execute(Op::SetTimeScale, &[Value::Num(0.5)]).unwrap();
+        rt.step(0.05);
+        let Value::Num(delta) = rt.execute(Op::DeltaTime, &[]).unwrap() else {
+            panic!();
+        };
+        assert!((delta - 0.025).abs() < 1e-6, "scaled delta {delta}");
+        let Value::Num(unscaled) = rt.execute(Op::GetUnscaledDeltaTime, &[]).unwrap() else {
+            panic!();
+        };
+        assert!((unscaled - 0.05).abs() < 1e-6, "unscaled delta {unscaled}");
+        let Value::Num(fixed) = rt.execute(Op::GetFixedDeltaTime, &[]).unwrap() else {
+            panic!();
+        };
+        assert!((fixed - 0.02).abs() < 1e-6);
+        assert!(rt.execute(Op::SetTimeScale, &[Value::Num(-1.0)]).is_err());
+
+        rt.input_press(119);
+        assert_eq!(
+            rt.execute(Op::GetKey, &[Value::Num(119.0)]).unwrap(),
+            Value::Bool(true)
+        );
+        assert_eq!(
+            rt.execute(Op::GetKeyDown, &[Value::Num(119.0)]).unwrap(),
+            Value::Bool(true)
+        );
+        assert_eq!(
+            rt.execute(Op::GetAxis, &[Value::Str("Vertical".into())])
+                .unwrap(),
+            Value::Num(1.0)
+        );
+        assert_eq!(rt.execute(Op::AnyKey, &[]).unwrap(), Value::Bool(true));
+        rt.input_end_frame();
+        assert_eq!(rt.execute(Op::AnyKey, &[]).unwrap(), Value::Bool(true));
+        assert_eq!(
+            rt.execute(Op::GetKeyDown, &[Value::Num(119.0)]).unwrap(),
+            Value::Bool(false)
+        );
+        rt.input_release(119);
+        assert_eq!(
+            rt.execute(Op::GetKeyUp, &[Value::Num(119.0)]).unwrap(),
+            Value::Bool(true)
+        );
+        assert_eq!(
+            rt.execute(Op::GetKey, &[Value::Num(119.0)]).unwrap(),
+            Value::Bool(false)
+        );
+        assert_eq!(rt.execute(Op::AnyKey, &[]).unwrap(), Value::Bool(false));
+        assert!(
+            rt.execute(Op::GetAxis, &[Value::Str("Mouse X".into())])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn lua_script_uses_math_time_and_input() {
+        let path = temp_script(
+            "math_input.lua",
+            r#"
+function Start()
+  local a = Vector3(1, 2, 3)
+  local b = Vector3(4, 5, 6)
+  local s = a + b
+  Debug.Log(string.format("sum %.1f %.1f %.1f", s.x, s.y, s.z))
+  Debug.Log(string.format("dot %.1f", Vector3.Dot(a, b)))
+  local c = Vector3.Cross(Vector3.right, Vector3.up)
+  Debug.Log(string.format("cross %.1f %.1f %.1f", c.x, c.y, c.z))
+  Debug.Log(string.format("mag %.1f len %.1f", Vector3(3, 4, 0).magnitude, Vector3(1, 1, 1).normalized.magnitude))
+  Debug.Log(string.format("lerp %.1f", Vector3.Lerp(Vector3.zero, Vector3(10, 0, 0), 0.5).x))
+  Debug.Log(string.format("mathf %.1f %.1f %.1f", Mathf.Clamp(15, 0, 10), Mathf.PingPong(3, 2), Mathf.Lerp(0, 10, 0.25)))
+  local q = Quaternion.Euler(0, 90, 0)
+  local v = q * Vector3.forward
+  Debug.Log(string.format("rot %.2f %.2f %.2f", v.x, v.y, v.z))
+  local v2 = Vector2(3, 4)
+  Debug.Log(string.format("v2 %.1f", v2.magnitude))
+  Debug.Log(string.format("fixed %.2f scale %.1f frame %d", Time.fixedDeltaTime, Time.timeScale, Time.frameCount))
+  Time.timeScale = 0.5
+  Debug.Log(string.format("scale %.1f", Time.timeScale))
+end
+
+function Update()
+  if Input.GetKeyDown(KeyCode.W) then
+    Debug.Log("w down " .. Input.GetAxis("Vertical"))
+  end
+  if Input.GetKey(KeyCode.D) then
+    Debug.Log("d held " .. Input.GetAxis("Horizontal"))
+  end
+  Debug.Log(string.format("delta %.3f time %.3f", Time.deltaTime, Time.time))
+end
+"#,
+        );
+        let scene = scripted_scene(&path);
+        let mut engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        let expect = [
+            "sum 5.0 7.0 9.0",
+            "dot 32.0",
+            "cross 0.0 0.0 1.0",
+            "mag 5.0 len 1.0",
+            "lerp 5.0",
+            "mathf 10.0 1.0 2.5",
+            "rot 1.00 0.00 0.00",
+            "v2 5.0",
+            "fixed 0.02 scale 1.0 frame 0",
+            "scale 0.5",
+        ];
+        for line in expect {
+            assert!(
+                logs.contains(&line.to_owned()),
+                "missing {line:?} in {logs:?}"
+            );
+        }
+        engine.runtime().input_press(119);
+        engine.runtime().input_press(100);
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert!(logs.contains(&"w down 1.0".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"d held 1.0".to_owned()), "{logs:?}");
+        assert!(
+            logs.contains(&"delta 0.025 time 0.025".to_owned()),
+            "{logs:?}"
+        );
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert_eq!(
+            logs.iter().filter(|l| *l == "w down 1.0").count(),
+            1,
+            "GetKeyDown fires once: {logs:?}"
+        );
+        assert!(
+            logs.contains(&"delta 0.025 time 0.050".to_owned()),
+            "{logs:?}"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn csharp_script_uses_math_time_and_input() {
+        let path = temp_script(
+            "MathInput.cs",
+            r#"
+using System.Globalization;
+using Fabr;
+
+public class MathInput : FabrBehaviour
+{
+    public override void Awake()
+    {
+        Debug.Log("cs awake delta " + Time.deltaTime.ToString("0.###", CultureInfo.InvariantCulture));
+    }
+
+    public override void Start()
+    {
+        Vector3 a = new Vector3(1f, 2f, 3f);
+        Vector3 b = new Vector3(4f, 5f, 6f);
+        Vector3 s = a + b;
+        Debug.Log("cs sum " + s.x + " " + s.y + " " + s.z);
+        Debug.Log("cs dot " + Vector3.Dot(a, b));
+        Vector3 c = Vector3.Cross(Vector3.right, Vector3.up);
+        Debug.Log("cs cross " + c.x + " " + c.y + " " + c.z);
+        Debug.Log("cs mag " + new Vector3(3f, 4f, 0f).magnitude);
+        Quaternion q = Quaternion.Euler(0f, 90f, 0f);
+        Vector3 v = q * Vector3.forward;
+        Debug.Log("cs rot " + v.x.ToString("0.##", CultureInfo.InvariantCulture) + " " + v.z.ToString("0.##", CultureInfo.InvariantCulture));
+        Debug.Log("cs mathf " + Mathf.Clamp(15f, 0f, 10f) + " " + Mathf.Lerp(0f, 10f, 0.25f));
+        Debug.Log("cs fixed " + Time.fixedDeltaTime + " frame " + Time.frameCount);
+        Time.timeScale = 0.5f;
+        Debug.Log("cs scale " + Time.timeScale);
+    }
+
+    public override void Update()
+    {
+        if (Input.GetKeyDown(KeyCode.W))
+        {
+            Debug.Log("cs w down " + Input.GetAxis("Vertical"));
+        }
+        Debug.Log("cs delta " + Time.deltaTime.ToString("0.###", CultureInfo.InvariantCulture));
+    }
+}
+"#,
+        );
+        let scene = scripted_scene(&path);
+        let mut engine = ScriptEngine::new(&scene);
+        if engine.errors().iter().any(|e| e.contains("dotnet")) {
+            let _ = std::fs::remove_file(&path);
+            eprintln!("skipping C# test: dotnet unavailable");
+            return;
+        }
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        for line in [
+            "cs awake delta 0",
+            "cs sum 5 7 9",
+            "cs dot 32",
+            "cs cross 0 0 1",
+            "cs mag 5",
+            "cs rot 1 0",
+            "cs mathf 10 2.5",
+            "cs fixed 0.02 frame 0",
+            "cs scale 0.5",
+        ] {
+            assert!(
+                logs.contains(&line.to_owned()),
+                "missing {line:?} in {logs:?}"
+            );
+        }
+        engine.runtime().input_press(119);
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert!(logs.contains(&"cs w down 1".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"cs delta 0.025".to_owned()), "{logs:?}");
+        let _ = std::fs::remove_file(&path);
+    }
 }

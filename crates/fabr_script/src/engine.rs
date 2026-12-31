@@ -431,7 +431,7 @@ impl ScriptEngine {
             }
             let result: Result<(), String> = match &self.instances[index].host {
                 #[cfg(feature = "lua")]
-                Host::Lua(lua) => lua.fixed_update(&runtime),
+                Host::Lua(lua) => lua.fixed_update(),
                 #[cfg(feature = "rust")]
                 Host::Rust { id } => {
                     if let Some(plugin) = self.plugins.get(&self.instances[index].path) {
@@ -551,7 +551,7 @@ impl ScriptEngine {
             }
             let result: Result<(), String> = match &self.instances[index].host {
                 #[cfg(feature = "lua")]
-                Host::Lua(lua) => lua.update(&runtime),
+                Host::Lua(lua) => lua.update(),
                 #[cfg(feature = "rust")]
                 Host::Rust { id } => {
                     if let Some(plugin) = self.plugins.get(&self.instances[index].path) {
@@ -576,15 +576,19 @@ impl ScriptEngine {
     /// events) and then runs Update hooks, reloading changed scripts.
     pub fn update(&mut self, dt: f32) {
         self.refresh_lifecycle();
-        // Unity: Time.maximumDeltaTime defaults to 0.3333 s.
-        let frame_dt = dt.clamp(0.0, 1.0 / 3.0);
-        self.runtime.step(frame_dt);
+        // Unity: Time.maximumDeltaTime defaults to 0.3333 s and applies to the unscaled delta.
+        let raw_dt = dt.clamp(0.0, 1.0 / 3.0);
+        self.runtime.step(raw_dt);
+        let frame_dt = self.runtime.with_state(|s| s.delta_time);
         self.accumulator += frame_dt;
-        let fixed_dt = self.physics.fixed_dt.max(0.0001);
+        let fixed_dt = self.runtime.with_state(|s| s.fixed_delta_time).max(0.0001);
         let runtime = self.runtime.clone();
         while self.accumulator >= fixed_dt {
             self.accumulator -= fixed_dt;
-            runtime.with_state(|s| s.delta_time = fixed_dt);
+            runtime.with_state(|s| {
+                s.delta_time = fixed_dt;
+                s.fixed_time += fixed_dt;
+            });
             let events = runtime.with_state(|s| self.physics.step(&mut s.world, fixed_dt));
             self.run_fixed_update(fixed_dt);
             self.dispatch_triggers(&events);
@@ -593,6 +597,7 @@ impl ScriptEngine {
         runtime.with_state(|s| s.delta_time = frame_dt);
         self.run_update_hooks(frame_dt);
         self.flush_destroyed();
+        runtime.input_end_frame();
     }
 
     pub fn physics(&self) -> &PhysicsWorld {

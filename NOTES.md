@@ -53,3 +53,22 @@ Real Wayland display, vsync off, MAILBOX, 200 frames (1M) / 300 frames (10k), in
 - Docs: `docs/sdk/lifecycle.md`; API coverage updated.
 - Benchmarks: **10k 0.791 ms** (prev 0.822), **1M 14.59 ms** (prev 14.61). No regression.
 - Workspace: 76 tests pass, clippy/fmt clean.
+
+## Step 3 — Time, Input, Math
+
+- `RuntimeState` clock: `unscaled_delta_time`, `unscaled_time`, `time_scale`, `fixed_delta_time`,
+  `fixed_time`, `frame_count`, `started` (`Instant`). `Runtime::step(raw_dt)` applies
+  scale; `ScriptEngine::update` accumulates scaled delta, `fixed_time += fixed_dt`.
+- `InputState` in `fabr_script::runtime` (held/down/up key sets in Unity KeyCode numbering,
+  `Axis("Horizontal"/"Vertical")`, anyKey). Player Vulkan and GL paths forward physical key
+  events via `unity_keycode`; `ScriptEngine::update` clears one-frame sets after `Update`.
+- Ops 43-57 (time getters/setters, key queries, axes). Lua SDK: `Time` metatable (live
+  properties, `timeScale` write), `Input`, `KeyCode`, `Vector3`/`Vector2`/`Quaternion`/
+  `Mathf`/`Random` with operators. C# runtime: same types + `Time.Refresh()` in hooks.
+  Rust `Context`: time/input helpers. `TransformAccess` unchanged.
+- Tests: `runtime_time_and_input_ops`, `lua_script_uses_math_time_and_input`,
+  `csharp_script_uses_math_time_and_input`. Workspace 79 passed, clippy/fmt clean.
+- Docs: `docs/sdk/time_input_math.md`; API coverage updated.
+- Benchmarks: **10k 0.795 ms** (prev 0.791, +0.5%), **1M 14.65 ms** (prev 14.59, +0.4%).
+  No regression over 5%.
+- Open: editor Play mode does not forward keyboard input yet (player does); noted in docs.
