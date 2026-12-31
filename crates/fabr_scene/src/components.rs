@@ -1,5 +1,6 @@
 //! Built-in components. Names and fields follow Unity's component vocabulary.
 
+pub use fabr_asset::{Material, ShaderKind};
 use fabr_math::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
@@ -73,17 +74,34 @@ impl MeshKind {
     }
 }
 
+/// Unity: `MeshFilter` + `MeshRenderer` mesh reference. Either a built-in primitive or a model
+/// path relative to the project root (`assets/models/*.glb`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum MeshSource {
+    Primitive(MeshKind),
+    Asset(String),
+}
+
+impl MeshSource {
+    pub fn label(&self) -> String {
+        match self {
+            MeshSource::Primitive(kind) => kind.label().to_owned(),
+            MeshSource::Asset(path) => path.clone(),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct MeshRenderer {
-    pub mesh: MeshKind,
-    pub color: [f32; 4],
+    pub mesh: MeshSource,
+    pub material: Material,
 }
 
 impl Default for MeshRenderer {
     fn default() -> Self {
         Self {
-            mesh: MeshKind::Cube,
-            color: [0.85, 0.85, 0.88, 1.0],
+            mesh: MeshSource::Primitive(MeshKind::Cube),
+            material: Material::default(),
         }
     }
 }

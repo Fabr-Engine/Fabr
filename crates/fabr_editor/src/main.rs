@@ -1,18 +1,22 @@
 //! Fabr editor: winit window, egui panels, scene editing and the Vulkan viewport.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 use egui::{
     Align, Align2, Color32, FontId, Frame, Layout, RichText, Sense, Stroke, ViewportId, pos2, vec2,
 };
+use fabr_asset::{Material, MeshData, ShaderKind};
 use fabr_math::Vec3;
-use fabr_render::scene::{DrawItem, PrimitiveKind};
-use fabr_render::{FrameCapture, FrameRequest, Renderer, VIEWPORT_TEXTURE_ID};
+use fabr_render::{
+    DrawItem, FrameCapture, FrameRequest, MATERIAL_DEFAULT, MESH_CUBE, MESH_PLANE, MESH_SPHERE,
+    Renderer, VIEWPORT_TEXTURE_ID,
+};
 use fabr_scene::{
-    Component, ComponentKind, Light, LightKind, MeshKind, MeshRenderer, ObjectId, Scene, Transform,
-    UndoStack,
+    Component, ComponentKind, Light, LightKind, MeshKind, MeshRenderer, MeshSource, ObjectId,
+    Scene, Transform, UndoStack,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -45,8 +49,22 @@ enum Deferred {
     Undo,
     Redo,
     Create(NewObject),
+    AddModel(String),
     DeleteSelected,
     DeleteComponent(ObjectId, ComponentKind),
+}
+
+#[derive(Default)]
+struct RenderCache {
+    next_mesh_key: u64,
+    next_texture_key: u64,
+    model_keys: HashMap<String, Option<u64>>,
+    texture_keys: HashMap<String, Option<u64>>,
+    materials: HashMap<u64, (Material, Option<String>)>,
+}
+
+fn object_material_key(id: ObjectId) -> u64 {
+    1_000_000 + id.0
 }
 
 struct App {
@@ -63,6 +81,7 @@ struct App {
     undo: UndoStack,
     selected: Option<ObjectId>,
     status: String,
+    assets: RenderCache,
     shot_path: Option<PathBuf>,
     shot_frame: u64,
 }
@@ -116,6 +135,11 @@ impl App {
             undo: UndoStack::default(),
             selected,
             status,
+            assets: RenderCache {
+                next_mesh_key: 100,
+                next_texture_key: 100_000,
+                ..RenderCache::default()
+            },
             shot_path,
             shot_frame,
         }
@@ -179,6 +203,21 @@ impl App {
                     let id = self.create_object(kind);
                     self.selected = Some(id);
                 }
+                Deferred::AddModel(path) => {
+                    let name = Path::new(&path)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Model")
+                        .to_owned();
+                    let id = self.scene.create_object(name, None);
+                    if let Some(obj) = self.scene.object_mut(id) {
+                        obj.add_component(Component::MeshRenderer(MeshRenderer {
+                            mesh: MeshSource::Asset(path),
+                            material: Material::default(),
+                        }));
+                    }
+                    self.selected = Some(id);
+                }
                 Deferred::DeleteSelected => {
                     if let Some(id) = self.selected.take() {
                         self.scene.remove_object(id);
@@ -206,7 +245,7 @@ impl App {
         if let Some(obj) = self.scene.object_mut(id) {
             if let Some(mesh) = mesh {
                 obj.add_component(Component::MeshRenderer(MeshRenderer {
-                    mesh,
+                    mesh: MeshSource::Primitive(mesh),
                     ..MeshRenderer::default()
                 }));
             }
@@ -217,9 +256,88 @@ impl App {
         id
     }
 
-    fn collect_draws(&self) -> (Vec<DrawItem>, [f32; 3]) {
+    fn load_model_asset(&mut self, renderer: &mut Renderer, path: &str) {
+        let key = self.assets.next_mesh_key;
+        match fabr_asset::load_model(Path::new(path)).and_then(|mesh: MeshData| {
+            renderer
+                .sync_mesh(key, &mesh)
+                .map(|()| mesh.triangle_count())
+        }) {
+            Ok(tris) => {
+                self.assets.next_mesh_key += 1;
+                self.assets.model_keys.insert(path.to_owned(), Some(key));
+                self.status = format!("Loaded {path} ({tris} tris)");
+            }
+            Err(err) => {
+                self.assets.model_keys.insert(path.to_owned(), None);
+                self.status = err;
+            }
+        }
+    }
+
+    fn load_texture_asset(&mut self, renderer: &mut Renderer, path: &str) {
+        let key = self.assets.next_texture_key;
+        match fabr_asset::load_png(Path::new(path)).and_then(|img| {
+            renderer
+                .sync_texture(key, img.width, img.height, &img.rgba)
+                .map(|()| (img.width, img.height))
+        }) {
+            Ok((w, h)) => {
+                self.assets.next_texture_key += 1;
+                self.assets.texture_keys.insert(path.to_owned(), Some(key));
+                self.status = format!("Loaded {path} ({w}x{h})");
+            }
+            Err(err) => {
+                self.assets.texture_keys.insert(path.to_owned(), None);
+                self.status = err;
+            }
+        }
+    }
+
+    fn sync_render_assets(&mut self, renderer: &mut Renderer) {
+        let mut models = Vec::new();
+        let mut materials = Vec::new();
+        for obj in &self.scene.objects {
+            let Some(r) = obj.get::<MeshRenderer>() else {
+                continue;
+            };
+            if let MeshSource::Asset(path) = &r.mesh
+                && !self.assets.model_keys.contains_key(path)
+            {
+                models.push(path.clone());
+            }
+            materials.push((obj.id, r.material.clone()));
+        }
+        for path in models {
+            self.load_model_asset(renderer, &path);
+        }
+        for (id, material) in materials {
+            let texture_path = material.texture.clone().filter(|p| !p.is_empty());
+            if let Some(path) = &texture_path
+                && !self.assets.texture_keys.contains_key(path)
+            {
+                self.load_texture_asset(renderer, path);
+            }
+            let texture_key = texture_path
+                .as_ref()
+                .and_then(|p| self.assets.texture_keys.get(p).copied().flatten());
+            let key = object_material_key(id);
+            let state = (material.clone(), texture_path);
+            if self.assets.materials.get(&key) != Some(&state) {
+                match renderer.sync_material(key, &material, texture_key) {
+                    Ok(()) => {
+                        self.assets.materials.insert(key, state);
+                    }
+                    Err(err) => self.status = err,
+                }
+            }
+        }
+    }
+
+    fn collect_draws(&self) -> (Vec<DrawItem>, [f32; 3], [f32; 3]) {
         let mut draws = Vec::new();
         let mut light_dir = Vec3::new(0.5, 1.0, 0.7).normalize();
+        let mut light_color = Vec3::new(1.0, 0.97, 0.92);
         for obj in &self.scene.objects {
             if !self.scene.active_in_hierarchy(obj.id) {
                 continue;
@@ -227,7 +345,8 @@ impl App {
             if let Some(light) = obj.get::<Light>()
                 && light.kind == LightKind::Directional
             {
-                light_dir = -obj.transform().forward();
+                light_dir = obj.transform().forward();
+                light_color = Vec3::from_array(light.color) * light.intensity;
                 break;
             }
         }
@@ -238,17 +357,55 @@ impl App {
             let Some(renderer) = obj.get::<MeshRenderer>() else {
                 continue;
             };
-            draws.push(DrawItem {
-                primitive: match renderer.mesh {
-                    MeshKind::Cube => PrimitiveKind::Cube,
-                    MeshKind::Sphere => PrimitiveKind::Sphere,
-                    MeshKind::Plane => PrimitiveKind::Plane,
+            let mesh = match &renderer.mesh {
+                MeshSource::Primitive(MeshKind::Cube) => MESH_CUBE,
+                MeshSource::Primitive(MeshKind::Sphere) => MESH_SPHERE,
+                MeshSource::Primitive(MeshKind::Plane) => MESH_PLANE,
+                MeshSource::Asset(path) => match self.assets.model_keys.get(path) {
+                    Some(Some(key)) => *key,
+                    _ => continue,
                 },
+            };
+            let material = if self
+                .assets
+                .materials
+                .contains_key(&object_material_key(obj.id))
+            {
+                object_material_key(obj.id)
+            } else {
+                MATERIAL_DEFAULT
+            };
+            draws.push(DrawItem {
+                mesh,
+                material,
                 model: self.scene.world_matrix(obj.id),
-                color: renderer.color,
             });
         }
-        (draws, light_dir.to_array())
+        (draws, light_dir.to_array(), light_color.to_array())
+    }
+
+    fn asset_files(&self) -> Vec<String> {
+        fn walk(dir: &Path, depth: usize, out: &mut Vec<String>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            let mut paths: Vec<PathBuf> =
+                entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+            paths.sort();
+            for path in paths {
+                if path.is_dir() && depth < 4 {
+                    walk(&path, depth + 1, out);
+                } else if let Some(ext) = path.extension().and_then(|e| e.to_str())
+                    && matches!(ext, "glb" | "gltf" | "png")
+                    && let Some(text) = path.to_str()
+                {
+                    out.push(text.to_owned());
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(Path::new("assets"), 0, &mut out);
+        out
     }
 
     fn hierarchy_rows(&self) -> Vec<(ObjectId, String, usize, bool)> {
@@ -448,7 +605,32 @@ impl App {
                     let _ = ui.selectable_label(false, RichText::new("Console").color(MUTED));
                 });
                 ui.add_space(4.0);
-                ui.label(RichText::new(self.scene_path.display().to_string()).color(MUTED));
+                ui.horizontal(|ui| {
+                    for path in self.asset_files() {
+                        let name = Path::new(&path)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(&path);
+                        let is_model = path.ends_with(".glb") || path.ends_with(".gltf");
+                        if is_model {
+                            if ui
+                                .small_button(RichText::new(format!("+ {name}")).color(TEXT))
+                                .on_hover_text(&path)
+                                .clicked()
+                            {
+                                deferred.push(Deferred::AddModel(path.clone()));
+                            }
+                        } else {
+                            ui.label(RichText::new(name).color(MUTED).small())
+                                .on_hover_text(&path);
+                        }
+                    }
+                });
+                ui.label(
+                    RichText::new(self.scene_path.display().to_string())
+                        .color(MUTED)
+                        .small(),
+                );
                 ui.label(RichText::new(self.status.as_str()).color(MUTED).small());
             });
 
@@ -528,10 +710,11 @@ impl App {
         }
 
         let capture = self.shot_path.is_some() && self.frame + 1 >= self.shot_frame;
-        let (draws, light_dir) = self.collect_draws();
-        let Some(renderer) = self.renderer.as_mut() else {
+        let Some(mut renderer) = self.renderer.take() else {
             return;
         };
+        self.sync_render_assets(&mut renderer);
+        let (draws, light_dir, light_color) = self.collect_draws();
         let result = renderer.render(FrameRequest {
             primitives: &primitives,
             textures_delta: &full_output.textures_delta,
@@ -539,9 +722,12 @@ impl App {
             viewport_pixels: viewport_px,
             draws: &draws,
             light_dir,
+            light_color,
+            ambient: [0.16, 0.17, 0.20],
             capture,
         });
         full_output.textures_delta.clear();
+        self.renderer = Some(renderer);
 
         self.frame += 1;
 
@@ -577,28 +763,7 @@ fn header_ui(
 ) {
     match component {
         Component::Transform(t) => transform_ui(ui, t),
-        Component::MeshRenderer(m) => {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Mesh").color(MUTED));
-                egui::ComboBox::from_id_salt(("mesh", id))
-                    .selected_text(m.mesh.label())
-                    .show_ui(ui, |ui| {
-                        for kind in MeshKind::ALL {
-                            ui.selectable_value(&mut m.mesh, kind, kind.label());
-                        }
-                    });
-            });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Color").color(MUTED));
-                ui.color_edit_button_rgba_unmultiplied(&mut m.color);
-            });
-            if ui
-                .button(RichText::new("Remove").color(MUTED).small())
-                .clicked()
-            {
-                deferred.push(Deferred::DeleteComponent(id, ComponentKind::MeshRenderer));
-            }
-        }
+        Component::MeshRenderer(m) => mesh_renderer_ui(ui, m, id, deferred),
         Component::Camera(c) => {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Field of View").color(MUTED));
@@ -659,6 +824,88 @@ fn header_ui(
                 deferred.push(Deferred::DeleteComponent(id, ComponentKind::Light));
             }
         }
+    }
+}
+
+fn mesh_renderer_ui(
+    ui: &mut egui::Ui,
+    m: &mut MeshRenderer,
+    id: ObjectId,
+    deferred: &mut Vec<Deferred>,
+) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Mesh").color(MUTED));
+        match &mut m.mesh {
+            MeshSource::Primitive(kind) => {
+                egui::ComboBox::from_id_salt(("mesh", id))
+                    .selected_text(kind.label())
+                    .show_ui(ui, |ui| {
+                        for option in MeshKind::ALL {
+                            ui.selectable_value(kind, option, option.label());
+                        }
+                    });
+            }
+            MeshSource::Asset(path) => {
+                ui.label(RichText::new(path.as_str()).color(TEXT).small());
+                if ui.small_button("Use Primitive").clicked() {
+                    m.mesh = MeshSource::Primitive(MeshKind::Cube);
+                }
+            }
+        }
+    });
+    ui.separator();
+    let mat = &mut m.material;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Shader").color(MUTED));
+        egui::ComboBox::from_id_salt(("shader", id))
+            .selected_text(mat.shader.label())
+            .show_ui(ui, |ui| {
+                for shader in ShaderKind::ALL {
+                    ui.selectable_value(&mut mat.shader, shader, shader.label());
+                }
+            });
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Base Color").color(MUTED));
+        ui.color_edit_button_rgba_unmultiplied(&mut mat.base_color);
+    });
+    if mat.shader == ShaderKind::Pbr {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Metallic").color(MUTED));
+            ui.add(
+                egui::DragValue::new(&mut mat.metallic)
+                    .speed(0.01)
+                    .range(0.0..=1.0),
+            );
+            ui.label(RichText::new("Roughness").color(MUTED));
+            ui.add(
+                egui::DragValue::new(&mut mat.roughness)
+                    .speed(0.01)
+                    .range(0.0..=1.0),
+            );
+        });
+    }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Texture").color(MUTED));
+        let mut text = mat.texture.clone().unwrap_or_default();
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut text)
+                .hint_text("assets/textures/checker.png")
+                .desired_width(f32::INFINITY),
+        );
+        if response.changed() {
+            mat.texture = if text.trim().is_empty() {
+                None
+            } else {
+                Some(text)
+            };
+        }
+    });
+    if ui
+        .button(RichText::new("Remove").color(MUTED).small())
+        .clicked()
+    {
+        deferred.push(Deferred::DeleteComponent(id, ComponentKind::MeshRenderer));
     }
 }
 

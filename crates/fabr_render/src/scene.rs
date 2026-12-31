@@ -1,6 +1,9 @@
-//! Offscreen scene target and the lit mesh pass.
+//! Offscreen viewport target and the lit mesh pass (PBR + unlit pipelines).
+
+use std::collections::HashMap;
 
 use ash::vk;
+use fabr_asset::{Material, MeshData, ShaderKind};
 use fabr_math::camera::rh::{proj::vulkan, view::look_at_mat4};
 use fabr_math::{Mat4, Vec3};
 
@@ -9,55 +12,63 @@ use crate::gpu::{GpuBuffer, VkCore, cmd_image_barrier};
 pub const COLOR_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 pub const DEPTH_FORMAT: vk::Format = vk::Format::D32_SFLOAT;
 
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct CubeVertex {
-    pos: [f32; 3],
-    normal: [f32; 3],
-}
+pub const MESH_CUBE: u64 = 1;
+pub const MESH_SPHERE: u64 = 2;
+pub const MESH_PLANE: u64 = 3;
+pub const TEXTURE_WHITE: u64 = 1;
+pub const MATERIAL_DEFAULT: u64 = 1;
+
+const MAX_SETS: u32 = 1024;
+const CAMERA_EYE: Vec3 = Vec3::new(1.9, 1.35, 2.5);
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct ScenePush {
     mvp: [[f32; 4]; 4],
-    color: [f32; 4],
-    light: [f32; 4],
+    model: [[f32; 4]; 4],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PrimitiveKind {
-    Cube,
-    Sphere,
-    Plane,
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct MaterialUniform {
+    base_color: [f32; 4],
+    params: [f32; 4],
 }
 
-impl PrimitiveKind {
-    const ALL: [PrimitiveKind; 3] = [
-        PrimitiveKind::Cube,
-        PrimitiveKind::Sphere,
-        PrimitiveKind::Plane,
-    ];
-
-    fn slot(self) -> usize {
-        match self {
-            PrimitiveKind::Cube => 0,
-            PrimitiveKind::Sphere => 1,
-            PrimitiveKind::Plane => 2,
-        }
-    }
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct FrameUniform {
+    light_dir: [f32; 4],
+    light_color: [f32; 4],
+    ambient: [f32; 4],
+    camera_pos: [f32; 4],
 }
 
-/// One mesh instance for the scene pass. `model` is the world matrix.
+/// One mesh instance for the scene pass.
 pub struct DrawItem {
-    pub primitive: PrimitiveKind,
+    pub mesh: u64,
+    pub material: u64,
     pub model: Mat4,
-    pub color: [f32; 4],
 }
 
 struct GpuMesh {
     vertex_buffer: GpuBuffer,
     index_buffer: GpuBuffer,
     index_count: u32,
+}
+
+struct GpuTexture {
+    image: vk::Image,
+    memory: vk::DeviceMemory,
+    view: vk::ImageView,
+}
+
+struct MaterialEntry {
+    shader: ShaderKind,
+    descriptor: vk::DescriptorSet,
+    buffer: GpuBuffer,
+    params: MaterialUniform,
+    texture: Option<u64>,
 }
 
 pub struct ViewportTarget {
@@ -75,62 +86,124 @@ pub struct ViewportTarget {
 
 pub struct ScenePass {
     render_pass: vk::RenderPass,
+    material_layout: vk::DescriptorSetLayout,
     pipeline_layout: vk::PipelineLayout,
-    pipeline: vk::Pipeline,
-    meshes: [GpuMesh; 3],
+    pbr_pipeline: vk::Pipeline,
+    unlit_pipeline: vk::Pipeline,
+    sampler: vk::Sampler,
+    pool: vk::DescriptorPool,
+    frame_buffer: GpuBuffer,
+    frame_set: vk::DescriptorSet,
+    meshes: HashMap<u64, GpuMesh>,
+    textures: HashMap<u64, GpuTexture>,
+    materials: HashMap<u64, MaterialEntry>,
     pub target: Option<ViewportTarget>,
-    pub sampler: vk::Sampler,
 }
 
 impl ScenePass {
     pub fn new(vk: &VkCore) -> Result<Self, String> {
         let render_pass = create_render_pass(&vk.device)?;
-        let (pipeline_layout, pipeline) = create_pipeline(&vk.device, render_pass)?;
 
-        let mut meshes = Vec::with_capacity(3);
-        for kind in PrimitiveKind::ALL {
-            let (vertices, indices) = match kind {
-                PrimitiveKind::Cube => cube_mesh(),
-                PrimitiveKind::Sphere => sphere_mesh(24, 16),
-                PrimitiveKind::Plane => plane_mesh(1.0),
-            };
-            let vertex_buffer = vk.create_buffer(
-                vk::BufferUsageFlags::VERTEX_BUFFER,
-                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-                bytemuck::cast_slice(&vertices),
-            )?;
-            let index_buffer = vk.create_buffer(
-                vk::BufferUsageFlags::INDEX_BUFFER,
-                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-                bytemuck::cast_slice(&indices),
-            )?;
-            meshes.push(GpuMesh {
-                vertex_buffer,
-                index_buffer,
-                index_count: indices.len() as u32,
-            });
-        }
-        let Ok(meshes) = <[GpuMesh; 3]>::try_from(meshes) else {
-            return Err("primitive mesh table is incomplete".to_owned());
-        };
+        let material_layout = descriptor_layout(
+            &vk.device,
+            &[
+                (0, vk::DescriptorType::UNIFORM_BUFFER),
+                (1, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
+            ],
+        )?;
+        let frame_layout =
+            descriptor_layout(&vk.device, &[(0, vk::DescriptorType::UNIFORM_BUFFER)])?;
+
+        let push_range = vk::PushConstantRange::default()
+            .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
+            .offset(0)
+            .size(std::mem::size_of::<ScenePush>() as u32);
+        let set_layouts = [material_layout, frame_layout];
+        let push_ranges = [push_range];
+        let layout_info = vk::PipelineLayoutCreateInfo::default()
+            .set_layouts(&set_layouts)
+            .push_constant_ranges(&push_ranges);
+        let pipeline_layout = unsafe { vk.device.create_pipeline_layout(&layout_info, None) }
+            .map_err(|e| format!("scene pipeline layout: {e}"))?;
+
+        let pbr_pipeline = create_pipeline(
+            &vk.device,
+            render_pass,
+            pipeline_layout,
+            include_bytes!(concat!(env!("OUT_DIR"), "/mesh.vert.spv")),
+            include_bytes!(concat!(env!("OUT_DIR"), "/pbr.frag.spv")),
+        )?;
+        let unlit_pipeline = create_pipeline(
+            &vk.device,
+            render_pass,
+            pipeline_layout,
+            include_bytes!(concat!(env!("OUT_DIR"), "/mesh.vert.spv")),
+            include_bytes!(concat!(env!("OUT_DIR"), "/unlit.frag.spv")),
+        )?;
 
         let sampler_info = vk::SamplerCreateInfo::default()
             .mag_filter(vk::Filter::LINEAR)
             .min_filter(vk::Filter::LINEAR)
-            .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-            .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-            .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE);
+            .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
+            .address_mode_u(vk::SamplerAddressMode::REPEAT)
+            .address_mode_v(vk::SamplerAddressMode::REPEAT)
+            .address_mode_w(vk::SamplerAddressMode::REPEAT);
         let sampler = unsafe { vk.device.create_sampler(&sampler_info, None) }
             .map_err(|e| format!("scene sampler: {e}"))?;
 
-        Ok(Self {
+        let pool_sizes = [
+            vk::DescriptorPoolSize {
+                ty: vk::DescriptorType::UNIFORM_BUFFER,
+                descriptor_count: MAX_SETS,
+            },
+            vk::DescriptorPoolSize {
+                ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+                descriptor_count: MAX_SETS,
+            },
+        ];
+        let pool_info = vk::DescriptorPoolCreateInfo::default()
+            .flags(vk::DescriptorPoolCreateFlags::FREE_DESCRIPTOR_SET)
+            .max_sets(MAX_SETS)
+            .pool_sizes(&pool_sizes);
+        let pool = unsafe { vk.device.create_descriptor_pool(&pool_info, None) }
+            .map_err(|e| format!("scene descriptor pool: {e}"))?;
+
+        let frame_buffer = vk.create_buffer(
+            vk::BufferUsageFlags::UNIFORM_BUFFER,
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            &vec![0u8; std::mem::size_of::<FrameUniform>()],
+        )?;
+        let frame_set = allocate_set(&vk.device, pool, frame_layout)?;
+        write_uniform_descriptor(
+            &vk.device,
+            frame_set,
+            0,
+            frame_buffer.buffer,
+            frame_buffer.size,
+        );
+
+        let mut this = Self {
             render_pass,
+            material_layout,
             pipeline_layout,
-            pipeline,
-            meshes,
-            target: None,
+            pbr_pipeline,
+            unlit_pipeline,
             sampler,
-        })
+            pool,
+            frame_buffer,
+            frame_set,
+            meshes: HashMap::new(),
+            textures: HashMap::new(),
+            materials: HashMap::new(),
+            target: None,
+        };
+
+        this.sync_texture(vk, TEXTURE_WHITE, 1, 1, &[255, 255, 255, 255])?;
+        this.sync_mesh(vk, MESH_CUBE, &fabr_asset::cube())?;
+        this.sync_mesh(vk, MESH_SPHERE, &fabr_asset::sphere(32, 20))?;
+        this.sync_mesh(vk, MESH_PLANE, &fabr_asset::plane(1.0))?;
+        this.sync_material(vk, MATERIAL_DEFAULT, &Material::default(), None)?;
+        Ok(this)
     }
 
     /// Makes sure the offscreen target exists at the requested pixel size.
@@ -207,17 +280,299 @@ impl ScenePass {
         Ok(())
     }
 
+    pub fn sync_mesh(&mut self, vk: &VkCore, key: u64, mesh: &MeshData) -> Result<(), String> {
+        if let Some(old) = self.meshes.remove(&key) {
+            old.vertex_buffer.destroy(&vk.device);
+            old.index_buffer.destroy(&vk.device);
+        }
+        if mesh.vertices.is_empty() || mesh.indices.is_empty() {
+            return Ok(());
+        }
+        let vertex_buffer = vk.create_buffer(
+            vk::BufferUsageFlags::VERTEX_BUFFER,
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            bytemuck::cast_slice(&mesh.vertices),
+        )?;
+        let index_buffer = vk.create_buffer(
+            vk::BufferUsageFlags::INDEX_BUFFER,
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            bytemuck::cast_slice(&mesh.indices),
+        )?;
+        self.meshes.insert(
+            key,
+            GpuMesh {
+                vertex_buffer,
+                index_buffer,
+                index_count: mesh.indices.len() as u32,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn remove_mesh(&mut self, vk: &VkCore, key: u64) {
+        if let Some(old) = self.meshes.remove(&key) {
+            old.vertex_buffer.destroy(&vk.device);
+            old.index_buffer.destroy(&vk.device);
+        }
+    }
+
+    pub fn sync_texture(
+        &mut self,
+        vk: &VkCore,
+        key: u64,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<(), String> {
+        if width == 0 || height == 0 || rgba.len() < (width * height * 4) as usize {
+            return Err(format!("texture {key}: bad size {width}x{height}"));
+        }
+        if let Some(old) = self.textures.remove(&key) {
+            unsafe {
+                vk.device.destroy_image_view(old.view, None);
+                vk.device.destroy_image(old.image, None);
+                vk.device.free_memory(old.memory, None);
+            }
+        }
+        let info = vk::ImageCreateInfo::default()
+            .image_type(vk::ImageType::TYPE_2D)
+            .format(vk::Format::R8G8B8A8_UNORM)
+            .extent(vk::Extent3D {
+                width,
+                height,
+                depth: 1,
+            })
+            .mip_levels(1)
+            .array_layers(1)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .tiling(vk::ImageTiling::OPTIMAL)
+            .usage(vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        let image = unsafe { vk.device.create_image(&info, None) }
+            .map_err(|e| format!("texture image: {e}"))?;
+        let req = unsafe { vk.device.get_image_memory_requirements(image) };
+        let memory = vk.allocate(&req, vk::MemoryPropertyFlags::DEVICE_LOCAL)?;
+        unsafe { vk.device.bind_image_memory(image, memory, 0) }
+            .map_err(|e| format!("texture bind: {e}"))?;
+        let view = create_view(
+            &vk.device,
+            image,
+            vk::Format::R8G8B8A8_UNORM,
+            vk::ImageAspectFlags::COLOR,
+        )?;
+        let staging = vk.create_buffer(
+            vk::BufferUsageFlags::TRANSFER_SRC,
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            &rgba[..(width * height * 4) as usize],
+        )?;
+        let region = vk::BufferImageCopy::default()
+            .buffer_offset(0)
+            .image_subresource(
+                vk::ImageSubresourceLayers::default()
+                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                    .mip_level(0)
+                    .base_array_layer(0)
+                    .layer_count(1),
+            )
+            .image_offset(vk::Offset3D { x: 0, y: 0, z: 0 })
+            .image_extent(vk::Extent3D {
+                width,
+                height,
+                depth: 1,
+            });
+        let device = &vk.device;
+        vk.run_once(|cmd| {
+            cmd_image_barrier(
+                device,
+                cmd,
+                image,
+                vk::ImageLayout::UNDEFINED,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::PipelineStageFlags::TOP_OF_PIPE,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::AccessFlags::empty(),
+                vk::AccessFlags::TRANSFER_WRITE,
+                vk::ImageAspectFlags::COLOR,
+            );
+            unsafe {
+                device.cmd_copy_buffer_to_image(
+                    cmd,
+                    staging.buffer,
+                    image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &[region],
+                );
+            }
+            cmd_image_barrier(
+                device,
+                cmd,
+                image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::FRAGMENT_SHADER,
+                vk::AccessFlags::TRANSFER_WRITE,
+                vk::AccessFlags::SHADER_READ,
+                vk::ImageAspectFlags::COLOR,
+            );
+        })?;
+        staging.destroy(device);
+        self.textures.insert(
+            key,
+            GpuTexture {
+                image,
+                memory,
+                view,
+            },
+        );
+        // Materials that sampled the previous image need the new view.
+        let affected: Vec<u64> = self
+            .materials
+            .iter()
+            .filter(|(_, m)| m.texture == Some(key))
+            .map(|(k, _)| *k)
+            .collect();
+        for material_key in affected {
+            self.rewrite_material_descriptor(vk, material_key);
+        }
+        Ok(())
+    }
+
+    pub fn remove_texture(&mut self, vk: &VkCore, key: u64) {
+        if key == TEXTURE_WHITE {
+            return;
+        }
+        if let Some(old) = self.textures.remove(&key) {
+            unsafe {
+                vk.device.destroy_image_view(old.view, None);
+                vk.device.destroy_image(old.image, None);
+                vk.device.free_memory(old.memory, None);
+            }
+        }
+        let affected: Vec<u64> = self
+            .materials
+            .iter()
+            .filter(|(_, m)| m.texture == Some(key))
+            .map(|(k, _)| *k)
+            .collect();
+        for material_key in affected {
+            if let Some(m) = self.materials.get_mut(&material_key) {
+                m.texture = None;
+            }
+            self.rewrite_material_descriptor(vk, material_key);
+        }
+    }
+
+    pub fn sync_material(
+        &mut self,
+        vk: &VkCore,
+        key: u64,
+        material: &Material,
+        texture: Option<u64>,
+    ) -> Result<(), String> {
+        let texture = texture.filter(|t| self.textures.contains_key(t));
+        let params = MaterialUniform {
+            base_color: material.base_color,
+            params: [material.metallic, material.roughness, 0.0, 0.0],
+        };
+        if let Some(entry) = self.materials.get_mut(&key) {
+            entry.shader = material.shader;
+            entry.params = params;
+            entry.texture = texture;
+            entry.buffer.write(&vk.device, bytemuck::bytes_of(&params));
+            self.rewrite_material_descriptor(vk, key);
+            return Ok(());
+        }
+        let descriptor = allocate_set(&vk.device, self.pool, self.material_layout)?;
+        let buffer = vk.create_buffer(
+            vk::BufferUsageFlags::UNIFORM_BUFFER,
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            bytemuck::bytes_of(&params),
+        )?;
+        self.materials.insert(
+            key,
+            MaterialEntry {
+                shader: material.shader,
+                descriptor,
+                buffer,
+                params,
+                texture,
+            },
+        );
+        self.rewrite_material_descriptor(vk, key);
+        Ok(())
+    }
+
+    pub fn remove_material(&mut self, vk: &VkCore, key: u64) {
+        if key == MATERIAL_DEFAULT {
+            return;
+        }
+        if let Some(entry) = self.materials.remove(&key) {
+            unsafe {
+                let _ = vk
+                    .device
+                    .free_descriptor_sets(self.pool, &[entry.descriptor]);
+            }
+            entry.buffer.destroy(&vk.device);
+        }
+    }
+
+    fn rewrite_material_descriptor(&self, vk: &VkCore, key: u64) {
+        let Some(entry) = self.materials.get(&key) else {
+            return;
+        };
+        let view = entry
+            .texture
+            .and_then(|t| self.textures.get(&t))
+            .or_else(|| self.textures.get(&TEXTURE_WHITE))
+            .map(|t| t.view)
+            .expect("white texture exists");
+        let buffer_info = [vk::DescriptorBufferInfo::default()
+            .buffer(entry.buffer.buffer)
+            .offset(0)
+            .range(entry.buffer.size)];
+        let image_info = [vk::DescriptorImageInfo::default()
+            .sampler(self.sampler)
+            .image_view(view)
+            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+        let writes = [
+            vk::WriteDescriptorSet::default()
+                .dst_set(entry.descriptor)
+                .dst_binding(0)
+                .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+                .buffer_info(&buffer_info),
+            vk::WriteDescriptorSet::default()
+                .dst_set(entry.descriptor)
+                .dst_binding(1)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .image_info(&image_info),
+        ];
+        unsafe { vk.device.update_descriptor_sets(&writes, &[]) };
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn record(
         &mut self,
         vk: &VkCore,
         cmd: vk::CommandBuffer,
         draws: &[DrawItem],
         light_dir: [f32; 3],
+        light_color: [f32; 3],
+        ambient: [f32; 3],
     ) {
         let Some(target) = self.target.as_mut() else {
             return;
         };
         let extent = target.extent;
+
+        let frame = FrameUniform {
+            light_dir: [light_dir[0], light_dir[1], light_dir[2], 0.0],
+            light_color: [light_color[0], light_color[1], light_color[2], 0.0],
+            ambient: [ambient[0], ambient[1], ambient[2], 0.0],
+            camera_pos: [CAMERA_EYE.x, CAMERA_EYE.y, CAMERA_EYE.z, 1.0],
+        };
+        self.frame_buffer
+            .write(&vk.device, bytemuck::bytes_of(&frame));
 
         cmd_image_barrier(
             &vk.device,
@@ -270,10 +625,9 @@ impl ScenePass {
             .clear_values(&clear_values);
 
         let aspect = extent.width as f32 / extent.height as f32;
-        let view = look_at_mat4(Vec3::new(1.9, 1.35, 2.5), Vec3::ZERO, Vec3::Y);
+        let view = look_at_mat4(CAMERA_EYE, Vec3::ZERO, Vec3::Y);
         let proj = vulkan::perspective(45f32.to_radians(), aspect, 0.1, 100.0);
         let view_proj = proj * view;
-        let to_light = -Vec3::from_array(light_dir).normalize_or_zero();
 
         let viewport = vk::Viewport {
             x: 0.0,
@@ -291,20 +645,39 @@ impl ScenePass {
         unsafe {
             vk.device
                 .cmd_begin_render_pass(cmd, &rp_begin, vk::SubpassContents::INLINE);
-            vk.device
-                .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipeline);
             vk.device.cmd_set_viewport(cmd, 0, &[viewport]);
             vk.device.cmd_set_scissor(cmd, 0, &[scissor]);
         }
 
+        let mut bound_shader: Option<ShaderKind> = None;
         for draw in draws {
-            let mesh = &self.meshes[draw.primitive.slot()];
+            let material = self
+                .materials
+                .get(&draw.material)
+                .or_else(|| self.materials.get(&MATERIAL_DEFAULT));
+            let Some(material) = material else {
+                continue;
+            };
+            let Some(mesh) = self.meshes.get(&draw.mesh) else {
+                continue;
+            };
+            if bound_shader != Some(material.shader) {
+                let pipeline = match material.shader {
+                    ShaderKind::Pbr => self.pbr_pipeline,
+                    ShaderKind::Unlit => self.unlit_pipeline,
+                };
+                unsafe {
+                    vk.device
+                        .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                }
+                bound_shader = Some(material.shader);
+            }
             let mvp = view_proj * draw.model;
             let push = ScenePush {
                 mvp: mvp.to_cols_array_2d(),
-                color: draw.color,
-                light: [to_light.x, to_light.y, to_light.z, 0.0],
+                model: draw.model.to_cols_array_2d(),
             };
+            let sets = [material.descriptor, self.frame_set];
             unsafe {
                 vk.device
                     .cmd_bind_vertex_buffers(cmd, 0, &[mesh.vertex_buffer.buffer], &[0]);
@@ -313,6 +686,14 @@ impl ScenePass {
                     mesh.index_buffer.buffer,
                     0,
                     vk::IndexType::UINT32,
+                );
+                vk.device.cmd_bind_descriptor_sets(
+                    cmd,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    self.pipeline_layout,
+                    0,
+                    &sets,
+                    &[],
                 );
                 vk.device.cmd_push_constants(
                     cmd,
@@ -331,6 +712,58 @@ impl ScenePass {
         // The render pass leaves the colour image in SHADER_READ_ONLY_OPTIMAL.
         target.color_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
     }
+}
+
+fn descriptor_layout(
+    device: &ash::Device,
+    bindings: &[(u32, vk::DescriptorType)],
+) -> Result<vk::DescriptorSetLayout, String> {
+    let bindings: Vec<vk::DescriptorSetLayoutBinding> = bindings
+        .iter()
+        .map(|(binding, ty)| {
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(*binding)
+                .descriptor_type(*ty)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT)
+        })
+        .collect();
+    let info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
+    unsafe { device.create_descriptor_set_layout(&info, None) }
+        .map_err(|e| format!("descriptor set layout: {e}"))
+}
+
+fn allocate_set(
+    device: &ash::Device,
+    pool: vk::DescriptorPool,
+    layout: vk::DescriptorSetLayout,
+) -> Result<vk::DescriptorSet, String> {
+    let layouts = [layout];
+    let info = vk::DescriptorSetAllocateInfo::default()
+        .descriptor_pool(pool)
+        .set_layouts(&layouts);
+    unsafe { device.allocate_descriptor_sets(&info) }
+        .map(|sets| sets[0])
+        .map_err(|e| format!("allocate descriptor set: {e}"))
+}
+
+fn write_uniform_descriptor(
+    device: &ash::Device,
+    set: vk::DescriptorSet,
+    binding: u32,
+    buffer: vk::Buffer,
+    size: u64,
+) {
+    let buffer_info = [vk::DescriptorBufferInfo::default()
+        .buffer(buffer)
+        .offset(0)
+        .range(size)];
+    let writes = [vk::WriteDescriptorSet::default()
+        .dst_set(set)
+        .dst_binding(binding)
+        .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+        .buffer_info(&buffer_info)];
+    unsafe { device.update_descriptor_sets(&writes, &[]) };
 }
 
 fn create_image(
@@ -439,24 +872,26 @@ fn create_render_pass(device: &ash::Device) -> Result<vk::RenderPass, String> {
 fn create_pipeline(
     device: &ash::Device,
     render_pass: vk::RenderPass,
-) -> Result<(vk::PipelineLayout, vk::Pipeline), String> {
-    let vert_spv = include_bytes!(concat!(env!("OUT_DIR"), "/cube.vert.spv"));
-    let frag_spv = include_bytes!(concat!(env!("OUT_DIR"), "/cube.frag.spv"));
+    layout: vk::PipelineLayout,
+    vert_spv: &[u8],
+    frag_spv: &[u8],
+) -> Result<vk::Pipeline, String> {
     let vert = shader_module(device, vert_spv)?;
     let frag = shader_module(device, frag_spv)?;
 
-    let vert_info = vk::PipelineShaderStageCreateInfo::default()
-        .stage(vk::ShaderStageFlags::VERTEX)
-        .module(vert)
-        .name(c"main");
-    let frag_info = vk::PipelineShaderStageCreateInfo::default()
-        .stage(vk::ShaderStageFlags::FRAGMENT)
-        .module(frag)
-        .name(c"main");
-
+    let stages = [
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::VERTEX)
+            .module(vert)
+            .name(c"main"),
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::FRAGMENT)
+            .module(frag)
+            .name(c"main"),
+    ];
     let binding = vk::VertexInputBindingDescription::default()
         .binding(0)
-        .stride(std::mem::size_of::<CubeVertex>() as u32)
+        .stride(std::mem::size_of::<fabr_asset::MeshVertex>() as u32)
         .input_rate(vk::VertexInputRate::VERTEX);
     let attrs = [
         vk::VertexInputAttributeDescription::default()
@@ -469,6 +904,11 @@ fn create_pipeline(
             .binding(0)
             .format(vk::Format::R32G32B32_SFLOAT)
             .offset(12),
+        vk::VertexInputAttributeDescription::default()
+            .location(2)
+            .binding(0)
+            .format(vk::Format::R32G32_SFLOAT)
+            .offset(24),
     ];
     let bindings = [binding];
     let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
@@ -493,23 +933,13 @@ fn create_pipeline(
     let color_blend = vk::PipelineColorBlendAttachmentState::default()
         .color_write_mask(vk::ColorComponentFlags::RGBA)
         .blend_enable(false);
-    let color_blend_attachments = [color_blend];
+    let color_blends = [color_blend];
     let color_blend_state =
-        vk::PipelineColorBlendStateCreateInfo::default().attachments(&color_blend_attachments);
+        vk::PipelineColorBlendStateCreateInfo::default().attachments(&color_blends);
     let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
     let dynamic_state =
         vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
 
-    let push_range = vk::PushConstantRange::default()
-        .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
-        .offset(0)
-        .size(std::mem::size_of::<ScenePush>() as u32);
-    let push_ranges = [push_range];
-    let layout_info = vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&push_ranges);
-    let pipeline_layout = unsafe { device.create_pipeline_layout(&layout_info, None) }
-        .map_err(|e| format!("scene pipeline layout: {e}"))?;
-
-    let stages = [vert_info, frag_info];
     let info = vk::GraphicsPipelineCreateInfo::default()
         .stages(&stages)
         .vertex_input_state(&vertex_input)
@@ -520,18 +950,17 @@ fn create_pipeline(
         .depth_stencil_state(&depth_stencil)
         .color_blend_state(&color_blend_state)
         .dynamic_state(&dynamic_state)
-        .layout(pipeline_layout)
+        .layout(layout)
         .render_pass(render_pass)
         .subpass(0);
     let pipeline =
         unsafe { device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None) }
             .map_err(|(_, e)| format!("scene pipeline: {e}"))?[0];
-
     unsafe {
         device.destroy_shader_module(vert, None);
         device.destroy_shader_module(frag, None);
     }
-    Ok((pipeline_layout, pipeline))
+    Ok(pipeline)
 }
 
 fn shader_module(device: &ash::Device, words: &[u8]) -> Result<vk::ShaderModule, String> {
@@ -546,125 +975,4 @@ fn shader_module(device: &ash::Device, words: &[u8]) -> Result<vk::ShaderModule,
         .collect();
     let info = vk::ShaderModuleCreateInfo::default().code(&code);
     unsafe { device.create_shader_module(&info, None) }.map_err(|e| format!("shader module: {e}"))
-}
-
-fn cube_mesh() -> (Vec<CubeVertex>, Vec<u32>) {
-    let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
-        (
-            [1.0, 0.0, 0.0],
-            [
-                [0.5, -0.5, -0.5],
-                [0.5, -0.5, 0.5],
-                [0.5, 0.5, 0.5],
-                [0.5, 0.5, -0.5],
-            ],
-        ),
-        (
-            [-1.0, 0.0, 0.0],
-            [
-                [-0.5, -0.5, 0.5],
-                [-0.5, -0.5, -0.5],
-                [-0.5, 0.5, -0.5],
-                [-0.5, 0.5, 0.5],
-            ],
-        ),
-        (
-            [0.0, 1.0, 0.0],
-            [
-                [-0.5, 0.5, -0.5],
-                [0.5, 0.5, -0.5],
-                [0.5, 0.5, 0.5],
-                [-0.5, 0.5, 0.5],
-            ],
-        ),
-        (
-            [0.0, -1.0, 0.0],
-            [
-                [-0.5, -0.5, 0.5],
-                [0.5, -0.5, 0.5],
-                [0.5, -0.5, -0.5],
-                [-0.5, -0.5, -0.5],
-            ],
-        ),
-        (
-            [0.0, 0.0, 1.0],
-            [
-                [-0.5, -0.5, 0.5],
-                [0.5, -0.5, 0.5],
-                [0.5, 0.5, 0.5],
-                [-0.5, 0.5, 0.5],
-            ],
-        ),
-        (
-            [0.0, 0.0, -1.0],
-            [
-                [0.5, -0.5, -0.5],
-                [-0.5, -0.5, -0.5],
-                [-0.5, 0.5, -0.5],
-                [0.5, 0.5, -0.5],
-            ],
-        ),
-    ];
-    let mut vertices = Vec::with_capacity(24);
-    let mut indices = Vec::with_capacity(36);
-    for (normal, corners) in faces {
-        let base = vertices.len() as u32;
-        for pos in corners {
-            vertices.push(CubeVertex { pos, normal });
-        }
-        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-    }
-    (vertices, indices)
-}
-
-fn plane_mesh(size: f32) -> (Vec<CubeVertex>, Vec<u32>) {
-    let h = size * 0.5;
-    let n = [0.0, 1.0, 0.0];
-    let vertices = vec![
-        CubeVertex {
-            pos: [-h, 0.0, -h],
-            normal: n,
-        },
-        CubeVertex {
-            pos: [-h, 0.0, h],
-            normal: n,
-        },
-        CubeVertex {
-            pos: [h, 0.0, h],
-            normal: n,
-        },
-        CubeVertex {
-            pos: [h, 0.0, -h],
-            normal: n,
-        },
-    ];
-    (vertices, vec![0, 1, 2, 0, 2, 3])
-}
-
-fn sphere_mesh(slices: u32, stacks: u32) -> (Vec<CubeVertex>, Vec<u32>) {
-    let radius = 0.5;
-    let mut vertices = Vec::new();
-    for stack in 0..=stacks {
-        let phi = std::f32::consts::PI * (stack as f32 / stacks as f32);
-        let y = phi.cos();
-        let ring = phi.sin();
-        for slice in 0..=slices {
-            let theta = std::f32::consts::TAU * (slice as f32 / slices as f32);
-            let normal = [ring * theta.cos(), y, ring * theta.sin()];
-            vertices.push(CubeVertex {
-                pos: [normal[0] * radius, normal[1] * radius, normal[2] * radius],
-                normal,
-            });
-        }
-    }
-    let mut indices = Vec::new();
-    let stride = slices + 1;
-    for stack in 0..stacks {
-        for slice in 0..slices {
-            let a = stack * stride + slice;
-            let b = a + stride;
-            indices.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
-        }
-    }
-    (vertices, indices)
 }

@@ -370,15 +370,22 @@ impl Scene {
         let cube = scene.create_object("Cube", None);
         if let Some(obj) = scene.object_mut(cube) {
             obj.add_component(Component::MeshRenderer(MeshRenderer {
-                mesh: crate::components::MeshKind::Cube,
-                color: [0.91, 0.45, 0.23, 1.0],
+                mesh: crate::components::MeshSource::Primitive(crate::components::MeshKind::Cube),
+                material: crate::components::Material {
+                    base_color: [0.91, 0.45, 0.23, 1.0],
+                    ..Default::default()
+                },
             }));
         }
         let ground = scene.create_object("Ground", None);
         if let Some(obj) = scene.object_mut(ground) {
             obj.add_component(Component::MeshRenderer(MeshRenderer {
-                mesh: crate::components::MeshKind::Plane,
-                color: [0.2, 0.22, 0.26, 1.0],
+                mesh: crate::components::MeshSource::Primitive(crate::components::MeshKind::Plane),
+                material: crate::components::Material {
+                    base_color: [0.2, 0.22, 0.26, 1.0],
+                    roughness: 0.9,
+                    ..Default::default()
+                },
             }));
             let t = obj.transform_mut();
             t.position = fabr_math::Vec3::new(0.0, -0.5, 0.0);

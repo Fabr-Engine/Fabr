@@ -5,8 +5,9 @@ fn main() {
     let shaders = [
         ("shaders/ui.vert", "ui.vert.spv"),
         ("shaders/ui.frag", "ui.frag.spv"),
-        ("shaders/cube.vert", "cube.vert.spv"),
-        ("shaders/cube.frag", "cube.frag.spv"),
+        ("shaders/mesh.vert", "mesh.vert.spv"),
+        ("shaders/pbr.frag", "pbr.frag.spv"),
+        ("shaders/unlit.frag", "unlit.frag.spv"),
     ];
     for (src, dst) in shaders {
         println!("cargo:rerun-if-changed={src}");

@@ -10,6 +10,7 @@ ash = "0.38"
 ash-window = "0.13"
 bytemuck = { version = "1", features = ["derive"] }
 egui = { version = "0.38", features = ["bytemuck"] }
+fabr_asset = { path = "../fabr_asset" }
 fabr_math = { path = "../fabr_math" }
 raw-window-handle = "0.6"
 

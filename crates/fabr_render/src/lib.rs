@@ -17,6 +17,8 @@ use crate::ui::UiPass;
 /// Texture id under which the 3D viewport image is exposed to egui.
 pub const VIEWPORT_TEXTURE_ID: egui::TextureId = egui::TextureId::User(1);
 
+pub use scene::{DrawItem, MATERIAL_DEFAULT, MESH_CUBE, MESH_PLANE, MESH_SPHERE, TEXTURE_WHITE};
+
 const CLEAR_COLOR: [f32; 4] = [0.043, 0.045, 0.05, 1.0];
 
 pub struct FrameRequest<'a> {
@@ -24,8 +26,10 @@ pub struct FrameRequest<'a> {
     pub textures_delta: &'a egui::TexturesDelta,
     pub pixels_per_point: f32,
     pub viewport_pixels: Option<(u32, u32)>,
-    pub draws: &'a [scene::DrawItem],
+    pub draws: &'a [DrawItem],
     pub light_dir: [f32; 3],
+    pub light_color: [f32; 3],
+    pub ambient: [f32; 3],
     pub capture: bool,
 }
 
@@ -102,6 +106,54 @@ impl Renderer {
 
     pub fn size(&self) -> (u32, u32) {
         (self.swapchain.extent.width, self.swapchain.extent.height)
+    }
+
+    pub fn sync_mesh(&mut self, key: u64, mesh: &fabr_asset::MeshData) -> Result<(), String> {
+        self.wait_idle()?;
+        self.scene.sync_mesh(&self.vk, key, mesh)
+    }
+
+    pub fn remove_mesh(&mut self, key: u64) {
+        if self.wait_idle().is_ok() {
+            self.scene.remove_mesh(&self.vk, key);
+        }
+    }
+
+    pub fn sync_texture(
+        &mut self,
+        key: u64,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<(), String> {
+        self.wait_idle()?;
+        self.scene.sync_texture(&self.vk, key, width, height, rgba)
+    }
+
+    pub fn remove_texture(&mut self, key: u64) {
+        if self.wait_idle().is_ok() {
+            self.scene.remove_texture(&self.vk, key);
+        }
+    }
+
+    pub fn sync_material(
+        &mut self,
+        key: u64,
+        material: &fabr_asset::Material,
+        texture: Option<u64>,
+    ) -> Result<(), String> {
+        self.wait_idle()?;
+        self.scene.sync_material(&self.vk, key, material, texture)
+    }
+
+    pub fn remove_material(&mut self, key: u64) {
+        if self.wait_idle().is_ok() {
+            self.scene.remove_material(&self.vk, key);
+        }
+    }
+
+    fn wait_idle(&self) -> Result<(), String> {
+        unsafe { self.vk.device.device_wait_idle() }.map_err(|e| format!("wait idle: {e}"))
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -200,8 +252,14 @@ impl Renderer {
         }
 
         if req.viewport_pixels.is_some() {
-            self.scene
-                .record(&self.vk, self.cmd, req.draws, req.light_dir);
+            self.scene.record(
+                &self.vk,
+                self.cmd,
+                req.draws,
+                req.light_dir,
+                req.light_color,
+                req.ambient,
+            );
         }
 
         self.ui.record(
