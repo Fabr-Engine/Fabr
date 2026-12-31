@@ -389,3 +389,32 @@ Fixed:
 - Player: `WindowEvent::Focused(false)` clears held input on Vulkan and GL handlers.
 
 Suite: 129 tests pass, clippy/fmt clean.
+
+## CodeRabbit PR #12 — second review (16 findings) fixed
+
+- cook: recursive packaged scene/prefab scan; entry scene seeded even for non-.ember names;
+  traversal errors propagated (only NotFound ignored for optional roots); reference copies
+  canonicalize and reject symlink escapes; `collect_documents` helper.
+  Tests: `cook_scans_nested_content_and_non_ember_entry`,
+  `cook_rejects_reference_symlink_escaping_project`.
+- engine: failed script loads cached by (object, path, mtime) and only retried when the file
+  changes; collision/trigger dispatch rechecks recipient alive+active; frame hooks require
+  `enabled_active && started` (newly activated objects initialize on the next refresh);
+  `auto_play_audio` tracks seen handles and plays sources from runtime-loaded scenes/prefabs
+  once. Tests: `lua_failed_script_load_is_cached_until_file_changes`,
+  `lua_activated_in_update_initializes_next_frame`,
+  `lua_destroyed_in_fixed_update_skips_collision_callbacks`,
+  `runtime_loaded_audio_autoplays_once`.
+- C#: AddComponent<Camera/Light> wrappers; Transform.gameObject/transform properties;
+  StopCoroutine/StopAllCoroutines mark entries Done (no list shift); fixed-resume sets
+  LastFrame (no same-frame null resume); predicate exceptions isolated per coroutine.
+  Tests: `csharp_coroutine_fixed_resume_and_cancellation`,
+  `csharp_stop_all_coroutines_cancels_later_entries_in_same_tick`,
+  `csharp_conditional_predicate_exception_is_isolated`,
+  `csharp_add_component_camera_and_light_return_wrappers`.
+- Lua: fixed_update notifies the current engine frame so fixed-resume + nil waits until the
+  next frame; test `lua_coroutine_after_fixed_resume_waits_next_frame`.
+- Docs/examples: Lua float Random.Range upper-exclusive; plugin method list includes required
+  `update`; Transform common properties note already covered by new C# props.
+
+Suite: 140 tests pass, clippy/fmt clean.

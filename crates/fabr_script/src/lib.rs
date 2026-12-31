@@ -3670,4 +3670,525 @@ public class MathEdge : FabrBehaviour
         assert!(logs.contains(&"cs look 1.0 0.0 0.0".to_owned()), "{logs:?}");
         let _ = std::fs::remove_file(&cs_path);
     }
+    #[test]
+    fn lua_failed_script_load_is_cached_until_file_changes() {
+        let dir = std::env::temp_dir().join(format!("fabr-script-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("late.lua");
+        let _ = std::fs::remove_file(&missing);
+        let mut scene = Scene::new("t");
+        let cube = scene.create_object("Cube", None);
+        scene
+            .object_mut(cube)
+            .unwrap()
+            .add_component(Component::Script(ScriptComponent {
+                script: missing.to_string_lossy().into_owned(),
+            }));
+        let mut engine = ScriptEngine::new(&scene);
+        assert_eq!(engine.errors().len(), 1, "{:?}", engine.errors());
+        // An unrelated world revision must not retry (and re-report) the failed load.
+        engine
+            .runtime()
+            .execute(
+                Op::CreateGameObject,
+                &[Value::Str("Other".into()), Value::Nil],
+            )
+            .unwrap();
+        engine.update(0.02);
+        assert_eq!(engine.errors().len(), 1, "{:?}", engine.errors());
+        engine
+            .runtime()
+            .execute(
+                Op::CreateGameObject,
+                &[Value::Str("Other2".into()), Value::Nil],
+            )
+            .unwrap();
+        engine.update(0.02);
+        assert_eq!(engine.errors().len(), 1, "{:?}", engine.errors());
+        // Creating the file changes its modification state and triggers one retry.
+        std::fs::write(
+            &missing,
+            "function Start() Debug.Log(\"late started\") end\nfunction Update() end\n",
+        )
+        .unwrap();
+        engine
+            .runtime()
+            .execute(
+                Op::CreateGameObject,
+                &[Value::Str("Other3".into()), Value::Nil],
+            )
+            .unwrap();
+        engine.update(0.02);
+        assert!(
+            engine.logs().contains(&"late started".to_owned()),
+            "{:?}",
+            engine.logs()
+        );
+        assert_eq!(engine.errors().len(), 1, "{:?}", engine.errors());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lua_activated_in_update_initializes_next_frame() {
+        let b_path = temp_script(
+            "b_script.lua",
+            r#"
+function Awake() Debug.Log("b awake") end
+function OnEnable() Debug.Log("b enable") end
+function Start() Debug.Log("b start") end
+function Update() Debug.Log("b update") end
+function LateUpdate() Debug.Log("b late") end
+"#,
+        );
+        let a_path = temp_script(
+            "a_script.lua",
+            r#"
+local b
+local done = false
+function Start()
+  b = GameObject.Find("B")
+  b:SetActive(false)
+  Debug.Log("a start")
+end
+function Update()
+  if not done then
+    done = true
+    b:SetActive(true)
+    Debug.Log("a update")
+  end
+end
+"#,
+        );
+        let mut scene = Scene::new("t");
+        let a = scene.create_object("A", None);
+        scene
+            .object_mut(a)
+            .unwrap()
+            .add_component(Component::Script(ScriptComponent {
+                script: a_path.to_string_lossy().into_owned(),
+            }));
+        let b = scene.create_object("B", None);
+        scene
+            .object_mut(b)
+            .unwrap()
+            .add_component(Component::Script(ScriptComponent {
+                script: b_path.to_string_lossy().into_owned(),
+            }));
+        let mut engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert!(logs.contains(&"a start".to_owned()), "{logs:?}");
+        for bad in ["b start", "b update", "b late"] {
+            assert!(
+                !logs.iter().any(|l| l == bad),
+                "{bad} ran before B was active: {logs:?}"
+            );
+        }
+        engine.update(0.02);
+        let logs = engine.logs();
+        assert!(logs.contains(&"a update".to_owned()), "{logs:?}");
+        for bad in ["b start", "b update", "b late"] {
+            assert!(
+                !logs.iter().any(|l| l == bad),
+                "{bad} ran in the frame B was activated: {logs:?}"
+            );
+        }
+        engine.update(0.02);
+        let logs = engine.logs();
+        for expected in ["b start", "b update", "b late"] {
+            assert!(
+                logs.contains(&expected.to_owned()),
+                "missing {expected}: {logs:?}"
+            );
+        }
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let _ = std::fs::remove_file(&a_path);
+        let _ = std::fs::remove_file(&b_path);
+    }
+
+    #[test]
+    fn lua_destroyed_in_fixed_update_skips_collision_callbacks() {
+        use fabr_scene::{BoxCollider, Rigidbody};
+        let path = temp_script(
+            "self_destruct.lua",
+            r#"
+local done = false
+function FixedUpdate()
+  if not done then
+    done = true
+    Object.Destroy(gameObject)
+  end
+end
+function OnCollisionEnter(other) Debug.Log("collision " .. other.name) end
+"#,
+        );
+        let mut scene = Scene::new("phys");
+        let ground = scene.create_object("Ground", None);
+        {
+            let obj = scene.object_mut(ground).unwrap();
+            obj.add_component(Component::BoxCollider(BoxCollider {
+                size: Vec3::new(20.0, 1.0, 20.0),
+                is_trigger: false,
+            }));
+            obj.transform_mut().position = Vec3::new(0.0, -0.5, 0.0);
+        }
+        let cube = scene.create_object("Cube", None);
+        {
+            let obj = scene.object_mut(cube).unwrap();
+            obj.add_component(Component::BoxCollider(BoxCollider::default()));
+            obj.add_component(Component::Rigidbody(Rigidbody::default()));
+            obj.add_component(Component::Script(ScriptComponent {
+                script: path.to_string_lossy().into_owned(),
+            }));
+            obj.transform_mut().position = Vec3::new(0.0, 0.5, 0.0);
+        }
+        let mut engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert!(
+            !logs.iter().any(|l| l.starts_with("collision ")),
+            "destroyed object must not receive collision callbacks: {logs:?}"
+        );
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn runtime_loaded_audio_autoplays_once() {
+        let wav = write_test_wav();
+        let dir =
+            std::env::temp_dir().join(format!("fabr-script-audio-load-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut scene_b = Scene::new("b");
+        let obj = scene_b.create_object("Speaker", None);
+        scene_b
+            .object_mut(obj)
+            .unwrap()
+            .add_component(Component::AudioSource(fabr_scene::AudioSource {
+                clip: Some(wav.to_string_lossy().into_owned()),
+                volume: 0.5,
+                looping: false,
+                play_on_awake: true,
+            }));
+        let path_b = dir.join("b.ember");
+        scene_b.save(&path_b).unwrap();
+        let engine = ScriptEngine::new(&Scene::new("a"));
+        engine
+            .runtime()
+            .execute(
+                Op::LoadScene,
+                &[
+                    Value::Str(path_b.to_string_lossy().into_owned()),
+                    Value::Bool(false),
+                ],
+            )
+            .unwrap();
+        let mut engine = engine;
+        engine.update(0.02);
+        let voices = engine.audio().lock().unwrap().active_voices();
+        assert_eq!(
+            voices,
+            1,
+            "play_on_awake fires for scene-loaded audio: {:?}",
+            engine.errors()
+        );
+        engine.update(0.02);
+        assert_eq!(
+            engine.audio().lock().unwrap().active_voices(),
+            1,
+            "does not replay"
+        );
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn lua_coroutine_after_fixed_resume_waits_next_frame() {
+        let path = temp_script(
+            "coro_fixed.lua",
+            r#"
+function Start()
+  StartCoroutine(function()
+    coroutine.yield(WaitForFixedUpdate())
+    Debug.Log("fixed " .. Time.frameCount)
+    coroutine.yield(nil)
+    Debug.Log("after " .. Time.frameCount)
+  end)
+end
+function Update() end
+"#,
+        );
+        let scene = scripted_scene(&path);
+        let mut engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert!(logs.contains(&"fixed 1.0".to_owned()), "{logs:?}");
+        assert!(
+            !logs.contains(&"after 1.0".to_owned()),
+            "null waits for the next frame: {logs:?}"
+        );
+        engine.update(0.02);
+        let logs = engine.logs();
+        assert!(logs.contains(&"after 2.0".to_owned()), "{logs:?}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn csharp_coroutine_fixed_resume_and_cancellation() {
+        let path = temp_script(
+            "CoroFixed.cs",
+            r#"
+using System.Collections;
+using Fabr;
+
+public class CoroFixed : FabrBehaviour
+{
+    private Coroutine victim;
+
+    public override void Start()
+    {
+        StartCoroutine(FixedThenNull());
+        StartCoroutine(Stopper());
+        victim = StartCoroutine(Victim());
+    }
+
+    private IEnumerator FixedThenNull()
+    {
+        yield return new WaitForFixedUpdate();
+        Debug.Log("cs fixed " + Time.frameCount);
+        yield return null;
+        Debug.Log("cs after " + Time.frameCount);
+    }
+
+    private IEnumerator Stopper()
+    {
+        Debug.Log("cs stopper 1");
+        yield return null;
+        Debug.Log("cs stopper 2");
+        StopCoroutine(victim);
+        yield return null;
+        Debug.Log("cs stopper 3");
+    }
+
+    private IEnumerator Victim()
+    {
+        int i = 0;
+        while (true)
+        {
+            i++;
+            Debug.Log("cs victim " + i);
+            yield return null;
+        }
+    }
+
+    public override void Update() { }
+}
+"#,
+        );
+        let scene = scripted_scene(&path);
+        let mut engine = ScriptEngine::new(&scene);
+        if engine.errors().iter().any(|e| e.contains("dotnet")) {
+            let _ = std::fs::remove_file(&path);
+            return;
+        }
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert!(logs.contains(&"cs fixed 1".to_owned()), "{logs:?}");
+        assert!(
+            !logs.contains(&"cs after 1".to_owned()),
+            "null resumes next frame: {logs:?}"
+        );
+        assert!(logs.contains(&"cs stopper 2".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"cs victim 1".to_owned()), "{logs:?}");
+        assert!(
+            !logs.contains(&"cs victim 2".to_owned()),
+            "StopCoroutine cancels the target before it ticks: {logs:?}"
+        );
+        engine.update(0.02);
+        let logs = engine.logs();
+        assert!(logs.contains(&"cs after 2".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"cs stopper 3".to_owned()), "{logs:?}");
+        let mut victim_count = 0;
+        engine.update(0.02);
+        for line in engine.logs() {
+            if line.starts_with("cs victim ") {
+                victim_count += 1;
+            }
+        }
+        assert_eq!(victim_count, 1, "victim stays cancelled");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn csharp_conditional_predicate_exception_is_isolated() {
+        let path = temp_script(
+            "PredThrow.cs",
+            r#"
+using System;
+using System.Collections;
+using Fabr;
+
+public class PredThrow : FabrBehaviour
+{
+    public override void Start()
+    {
+        StartCoroutine(Bad());
+        StartCoroutine(Good());
+    }
+
+    private bool Boom()
+    {
+        throw new InvalidOperationException("pred boom");
+    }
+
+    private IEnumerator Bad()
+    {
+        yield return new WaitUntil(Boom);
+        Debug.Log("cs bad resumed");
+    }
+
+    private IEnumerator Good()
+    {
+        int i = 0;
+        while (true)
+        {
+            i++;
+            Debug.Log("cs good " + i);
+            yield return null;
+        }
+    }
+
+    public override void Update() { }
+}
+"#,
+        );
+        let scene = scripted_scene(&path);
+        let mut engine = ScriptEngine::new(&scene);
+        if engine.errors().iter().any(|e| e.contains("dotnet")) {
+            let _ = std::fs::remove_file(&path);
+            return;
+        }
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        engine.update(0.02);
+        engine.update(0.02);
+        let logs = engine.logs();
+        assert!(
+            logs.contains(&"[csharp exception] InvalidOperationException: pred boom".to_owned()),
+            "{logs:?}"
+        );
+        assert!(
+            logs.iter().filter(|l| l.contains("pred boom")).count() == 1,
+            "failing predicate is reported once: {logs:?}"
+        );
+        assert!(
+            logs.contains(&"cs good 2".to_owned()),
+            "other coroutines keep running: {logs:?}"
+        );
+        assert!(!logs.contains(&"cs bad resumed".to_owned()), "{logs:?}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn csharp_add_component_camera_and_light_return_wrappers() {
+        let path = temp_script(
+            "AddCam.cs",
+            r#"
+using Fabr;
+
+public class AddCam : FabrBehaviour
+{
+    public override void Start()
+    {
+        GameObject cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        Camera cam = cube.AddComponent<Camera>();
+        Light light = cube.AddComponent<Light>();
+        Debug.Log("cs add cam " + (cam != null) + " light " + (light != null));
+        cam.fieldOfView = 70f;
+        light.intensity = 1.5f;
+        Debug.Log("cs values " + cam.fieldOfView + " " + light.intensity);
+    }
+
+    public override void Update() { }
+}
+"#,
+        );
+        let scene = scripted_scene(&path);
+        let engine = ScriptEngine::new(&scene);
+        if engine.errors().iter().any(|e| e.contains("dotnet")) {
+            let _ = std::fs::remove_file(&path);
+            return;
+        }
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert!(
+            logs.contains(&"cs add cam True light True".to_owned()),
+            "{logs:?}"
+        );
+        assert!(logs.contains(&"cs values 70 1.5".to_owned()), "{logs:?}");
+        let _ = std::fs::remove_file(&path);
+    }
+    #[test]
+    fn csharp_stop_all_coroutines_cancels_later_entries_in_same_tick() {
+        let path = temp_script(
+            "StopAll.cs",
+            r#"
+using System.Collections;
+using Fabr;
+
+public class StopAll : FabrBehaviour
+{
+    public override void Start()
+    {
+        StartCoroutine(A());
+        StartCoroutine(B());
+    }
+
+    private IEnumerator A()
+    {
+        Debug.Log("cs a1");
+        yield return null;
+        Debug.Log("cs a2");
+        StopAllCoroutines();
+        yield return null;
+        Debug.Log("cs a3");
+    }
+
+    private IEnumerator B()
+    {
+        int i = 0;
+        while (true)
+        {
+            i++;
+            Debug.Log("cs b " + i);
+            yield return null;
+        }
+    }
+
+    public override void Update() { }
+}
+"#,
+        );
+        let scene = scripted_scene(&path);
+        let mut engine = ScriptEngine::new(&scene);
+        if engine.errors().iter().any(|e| e.contains("dotnet")) {
+            let _ = std::fs::remove_file(&path);
+            return;
+        }
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        engine.update(0.02);
+        let logs = engine.logs();
+        assert!(logs.contains(&"cs a2".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"cs b 1".to_owned()), "{logs:?}");
+        assert!(
+            !logs.contains(&"cs b 2".to_owned()),
+            "cancelled before ticking: {logs:?}"
+        );
+        engine.update(0.02);
+        let logs = engine.logs();
+        assert!(!logs.contains(&"cs a3".to_owned()), "{logs:?}");
+        assert!(!logs.contains(&"cs b 2".to_owned()), "{logs:?}");
+        let _ = std::fs::remove_file(&path);
+    }
 }

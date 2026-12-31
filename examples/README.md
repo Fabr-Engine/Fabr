@@ -38,5 +38,6 @@ mkdir -p assets/scripts && cp target/release/libfabr_spin.so assets/scripts/spin
 ```
 
 Rust plugins implement `fabr_script::plugin::Behaviour` (`new`, `awake`, `start`,
-`fixed_update`, `late_update`, `on_destroy`, `on_trigger_*`, `on_collision_*`) and export the ABI v5 entry
+`fixed_update`, `update` (required), `late_update`, `on_destroy`, `on_trigger_*`, `on_collision_*`)
+and export the ABI v5 entry
 points with `export_behaviour!(Type)`.

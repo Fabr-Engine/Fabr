@@ -716,6 +716,14 @@ namespace Fabr
             {
                 return (T)(object)new SpriteRenderer(handle);
             }
+            if (typeof(T) == typeof(Camera))
+            {
+                return (T)(object)new Camera(handle);
+            }
+            if (typeof(T) == typeof(Light))
+            {
+                return (T)(object)new Light(handle);
+            }
             return null;
         }
     }
@@ -888,6 +896,10 @@ namespace Fabr
         {
             this.handle = handle;
         }
+
+        public GameObject gameObject => new GameObject(handle);
+
+        public Transform transform => this;
 
         public string name
         {
@@ -1902,11 +1914,25 @@ namespace Fabr
             {
                 return;
             }
-            list.RemoveAll(s => s.handle.token == routine.token);
+            foreach (CoroutineState state in list)
+            {
+                if (state.handle.token == routine.token)
+                {
+                    state.Done = true;
+                }
+            }
         }
 
         internal static void StopAllCoroutines(long owner)
         {
+            if (!Coroutines.TryGetValue(owner, out List<CoroutineState> list))
+            {
+                return;
+            }
+            foreach (CoroutineState state in list)
+            {
+                state.Done = true;
+            }
             Coroutines.Remove(owner);
         }
 
@@ -1983,6 +2009,7 @@ namespace Fabr
                     }
                     state.WaitingFixed = false;
                     state.LastFixed = Time.fixedTime;
+                    state.LastFrame = Time.frameCount;
                 }
                 else
                 {
@@ -2005,11 +2032,21 @@ namespace Fabr
                     }
                     else if (state.Conditional != null)
                     {
-                        bool ready = state.Conditional is WaitUntil until
-                            ? until.predicate == null || until.predicate()
-                            : state.Conditional is not WaitWhile waitWhile
-                                || waitWhile.predicate == null
-                                || !waitWhile.predicate();
+                        bool ready;
+                        try
+                        {
+                            ready = state.Conditional is WaitUntil until
+                                ? until.predicate == null || until.predicate()
+                                : state.Conditional is not WaitWhile waitWhile
+                                    || waitWhile.predicate == null
+                                    || !waitWhile.predicate();
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.Log("[csharp exception] " + ex.GetType().Name + ": " + ex.Message);
+                            state.Done = true;
+                            continue;
+                        }
                         if (!ready)
                         {
                             continue;

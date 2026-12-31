@@ -1,7 +1,7 @@
 //! Script engine: instantiates runtime scripts attached to scene objects and drives their
 //! Start/Update hooks, hot-reloading Lua files and Rust cdylibs when they change.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use fabr_core::Handle;
@@ -50,6 +50,8 @@ pub struct ScriptEngine {
     accumulator: f32,
     errors: Vec<String>,
     script_scan_revision: u64,
+    failed_scripts: HashMap<(u64, String), Option<std::time::SystemTime>>,
+    audio_seen: HashSet<u64>,
 }
 
 fn is_plugin_extension(path: &std::path::Path) -> bool {
@@ -73,10 +75,11 @@ impl ScriptEngine {
             accumulator: 0.0,
             errors: Vec::new(),
             script_scan_revision: u64::MAX,
+            failed_scripts: HashMap::new(),
+            audio_seen: HashSet::new(),
         };
         engine.discover_scripts();
         engine.refresh_lifecycle();
-        engine.auto_play_audio();
         engine
     }
 
@@ -168,6 +171,11 @@ impl ScriptEngine {
                 self.drop_instance(index);
             }
         }
+        self.failed_scripts.retain(|(object, script), _| {
+            found
+                .iter()
+                .any(|(handle, _, path)| handle == object && path == script)
+        });
         for (object, name, script) in found {
             if self
                 .instances
@@ -177,23 +185,34 @@ impl ScriptEngine {
                 continue;
             }
             let path = PathBuf::from(&script);
+            let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+            if let Some(cached) = self.failed_scripts.get(&(object, script.clone()))
+                && *cached == mtime
+            {
+                continue;
+            }
             match self.load_host(object, &path, &name) {
-                Ok(host) => self.instances.push(Instance {
-                    object,
-                    name,
-                    path,
-                    host,
-                    error: None,
-                    awake: false,
-                    enabled_active: false,
-                    started: false,
-                }),
+                Ok(host) => {
+                    self.failed_scripts.remove(&(object, script));
+                    self.instances.push(Instance {
+                        object,
+                        name,
+                        path,
+                        host,
+                        error: None,
+                        awake: false,
+                        enabled_active: false,
+                        started: false,
+                    });
+                }
                 Err(err) => {
+                    self.failed_scripts.insert((object, script), mtime);
                     let msg = format!("{} [{}]: {err}", name, path.display());
                     self.errors.push(msg);
                 }
             }
         }
+        self.auto_play_audio();
     }
 
     fn drop_instance(&mut self, index: usize) {
@@ -230,18 +249,28 @@ impl ScriptEngine {
 
     fn auto_play_audio(&mut self) {
         let runtime = self.runtime.clone();
-        let handles: Vec<u64> = runtime.with_state(|s| {
-            s.world
-                .objects()
-                .filter_map(|(h, _)| {
-                    let source = s.world.get::<fabr_scene::AudioSource>(h)?;
-                    (source.play_on_awake
-                        && source.clip.as_deref().is_some_and(|p| !p.trim().is_empty()))
-                    .then(|| h.bits())
-                })
-                .collect()
+        let (handles, live) = runtime.with_state(|s| {
+            let mut handles = Vec::new();
+            let mut live = HashSet::new();
+            for (h, _) in s.world.objects() {
+                let bits = h.bits();
+                live.insert(bits);
+                let Some(source) = s.world.get::<fabr_scene::AudioSource>(h) else {
+                    continue;
+                };
+                if source.play_on_awake
+                    && source.clip.as_deref().is_some_and(|p| !p.trim().is_empty())
+                {
+                    handles.push(bits);
+                }
+            }
+            (handles, live)
         });
+        self.audio_seen.retain(|bits| live.contains(bits));
         for handle in handles {
+            if !self.audio_seen.insert(handle) {
+                continue;
+            }
             if let Err(err) = runtime.execute(Op::AudioPlay, &[Value::Handle(handle)]) {
                 self.errors.push(format!("audio: {err}"));
             }
@@ -422,7 +451,11 @@ impl ScriptEngine {
         let runtime = self.runtime.clone();
         for index in 0..self.instances.len() {
             let object = self.instances[index].object;
-            if !self.is_alive(object) || !self.is_active_in_hierarchy(object) {
+            if !self.is_alive(object)
+                || !self.is_active_in_hierarchy(object)
+                || !self.instances[index].enabled_active
+                || !self.instances[index].started
+            {
                 continue;
             }
             let result: Result<(), String> = match &self.instances[index].host {
@@ -606,7 +639,11 @@ impl ScriptEngine {
         let runtime = self.runtime.clone();
         for index in 0..self.instances.len() {
             let object = self.instances[index].object;
-            if !self.is_alive(object) || !self.is_active_in_hierarchy(object) {
+            if !self.is_alive(object)
+                || !self.is_active_in_hierarchy(object)
+                || !self.instances[index].enabled_active
+                || !self.instances[index].started
+            {
                 continue;
             }
             let result: Result<(), String> = match &self.instances[index].host {
@@ -644,9 +681,13 @@ impl ScriptEngine {
             let trigger = event.trigger.bits();
             let other = event.other.bits();
             for index in 0..self.instances.len() {
-                let other_side = if self.instances[index].object == trigger {
+                let object = self.instances[index].object;
+                if !self.is_alive(object) || !self.is_active_in_hierarchy(object) {
+                    continue;
+                }
+                let other_side = if object == trigger {
                     other
-                } else if self.instances[index].object == other {
+                } else if object == other {
                     trigger
                 } else {
                     continue;
@@ -698,9 +739,13 @@ impl ScriptEngine {
             let a = event.a.bits();
             let b = event.b.bits();
             for index in 0..self.instances.len() {
-                let other_side = if self.instances[index].object == a {
+                let object = self.instances[index].object;
+                if !self.is_alive(object) || !self.is_active_in_hierarchy(object) {
+                    continue;
+                }
+                let other_side = if object == a {
                     b
-                } else if self.instances[index].object == b {
+                } else if object == b {
                     a
                 } else {
                     continue;
@@ -767,7 +812,11 @@ impl ScriptEngine {
         let runtime = self.runtime.clone();
         for index in 0..self.instances.len() {
             let object = self.instances[index].object;
-            if !self.is_alive(object) || !self.is_active_in_hierarchy(object) {
+            if !self.is_alive(object)
+                || !self.is_active_in_hierarchy(object)
+                || !self.instances[index].enabled_active
+                || !self.instances[index].started
+            {
                 continue;
             }
             #[cfg(feature = "lua")]

@@ -164,8 +164,16 @@ fn copy_into(source_root: &Path, out_dir: &Path, relative: &str) -> Result<u64, 
             "asset path must stay inside the project: {relative}"
         ));
     }
+    let root_canon = std::fs::canonicalize(source_root)
+        .map_err(|e| format!("resolve {}: {e}", source_root.display()))?;
     let source = source_root.join(rel);
-    let bytes = std::fs::read(&source).map_err(|e| format!("read {}: {e}", source.display()))?;
+    let source_canon =
+        std::fs::canonicalize(&source).map_err(|e| format!("read {}: {e}", source.display()))?;
+    if !source_canon.starts_with(&root_canon) {
+        return Err(format!("asset path escapes the project: {relative}"));
+    }
+    let bytes =
+        std::fs::read(&source_canon).map_err(|e| format!("read {}: {e}", source.display()))?;
     let dest = out_dir.join(rel);
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
@@ -182,8 +190,10 @@ fn copy_tree(
     files: &mut Vec<CookedFile>,
 ) -> Result<(), String> {
     let dir = source_root.join(tree);
-    let Ok(root_meta) = std::fs::symlink_metadata(&dir) else {
-        return Ok(());
+    let root_meta = match std::fs::symlink_metadata(&dir) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(format!("stat {}: {err}", dir.display())),
     };
     if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
         return Ok(());
@@ -191,14 +201,13 @@ fn copy_tree(
     let mut stack = vec![dir];
     let mut rels = Vec::new();
     while let Some(current) = stack.pop() {
-        for entry in std::fs::read_dir(&current)
-            .map_err(|e| format!("read {}: {e}", current.display()))?
-            .flatten()
+        for entry in
+            std::fs::read_dir(&current).map_err(|e| format!("read {}: {e}", current.display()))?
         {
+            let entry = entry.map_err(|e| format!("read {}: {e}", current.display()))?;
             let path = entry.path();
-            let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                continue;
-            };
+            let meta = std::fs::symlink_metadata(&path)
+                .map_err(|e| format!("stat {}: {e}", path.display()))?;
             if meta.file_type().is_symlink() {
                 continue;
             }
@@ -221,6 +230,38 @@ fn copy_tree(
         }
         let bytes = copy_into(source_root, out_dir, &rel)?;
         files.push(CookedFile { path: rel, bytes });
+    }
+    Ok(())
+}
+
+/// Collects every file with extension `ext` under `dir` (recursively, skipping symlinks).
+fn collect_documents(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let meta = match std::fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(format!("stat {}: {err}", dir.display())),
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Ok(());
+    }
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        for entry in
+            std::fs::read_dir(&current).map_err(|e| format!("read {}: {e}", current.display()))?
+        {
+            let entry = entry.map_err(|e| format!("read {}: {e}", current.display()))?;
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path)
+                .map_err(|e| format!("stat {}: {e}", path.display()))?;
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(path);
+            } else if meta.is_file() && path.extension().and_then(|e| e.to_str()) == Some(ext) {
+                out.push(path);
+            }
+        }
     }
     Ok(())
 }
@@ -274,19 +315,12 @@ pub fn cook(source_root: &Path, scene_path: &Path, out_dir: &Path) -> Result<Coo
     // and script runtimes, not just the entry scene.
     let mut extra_refs: Vec<String> = Vec::new();
     let mut runtime_set: BTreeSet<Runtime> = BTreeSet::new();
-    let mut packaged_scenes: Vec<PathBuf> = Vec::new();
-    let scenes_dir = out_dir.join("scenes");
-    if scenes_dir.is_dir() {
-        for entry in std::fs::read_dir(&scenes_dir)
-            .map_err(|e| format!("read {}: {e}", scenes_dir.display()))?
-            .flatten()
-        {
-            let path = entry.path();
-            if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("ember") {
-                packaged_scenes.push(path);
-            }
-        }
+    for object in &scene.objects {
+        collect_object_references(object, &mut extra_refs);
+        collect_object_runtimes(object, &mut runtime_set);
     }
+    let mut packaged_scenes: Vec<PathBuf> = Vec::new();
+    collect_documents(&out_dir.join("scenes"), "ember", &mut packaged_scenes)?;
     packaged_scenes.sort();
     for path in &packaged_scenes {
         let packaged = Scene::load(path)?;
@@ -296,18 +330,7 @@ pub fn cook(source_root: &Path, scene_path: &Path, out_dir: &Path) -> Result<Coo
         }
     }
     let mut packaged_prefabs: Vec<PathBuf> = Vec::new();
-    let prefabs_dir = out_dir.join("prefabs");
-    if prefabs_dir.is_dir() {
-        for entry in std::fs::read_dir(&prefabs_dir)
-            .map_err(|e| format!("read {}: {e}", prefabs_dir.display()))?
-            .flatten()
-        {
-            let path = entry.path();
-            if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("prefab") {
-                packaged_prefabs.push(path);
-            }
-        }
-    }
+    collect_documents(&out_dir.join("prefabs"), "prefab", &mut packaged_prefabs)?;
     packaged_prefabs.sort();
     for path in &packaged_prefabs {
         let prefab = Prefab::load(path)?;
@@ -728,6 +751,105 @@ mod tests {
         );
         assert!(!out.join("assets/linked_dir/secret.txt").exists());
         assert!(!out.join("assets/linked.txt").exists());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+    #[test]
+    fn cook_scans_nested_content_and_non_ember_entry() {
+        let root = temp_root("cook-nested");
+        let out = temp_root("cook-nested-out");
+        std::fs::create_dir_all(root.join("scenes/levels")).unwrap();
+        std::fs::create_dir_all(root.join("prefabs/enemies")).unwrap();
+        // Entry scene with a non-.ember extension still contributes references and runtimes.
+        let mut entry = Scene::new("entry");
+        let e = entry.create_object("E", None);
+        entry
+            .object_mut(e)
+            .unwrap()
+            .add_component(Component::Script(ScriptComponent {
+                script: "scripts/entry.lua".into(),
+            }));
+        let entry_path = root.join("entry.ron");
+        entry.save(&entry_path).unwrap();
+        // Nested scene.
+        let mut nested = Scene::new("nested");
+        let n = nested.create_object("N", None);
+        {
+            let obj = nested.object_mut(n).unwrap();
+            obj.add_component(Component::MeshRenderer(MeshRenderer {
+                mesh: MeshSource::Asset("models/ball.glb".into()),
+                material: Material::default(),
+            }));
+            obj.add_component(Component::Script(ScriptComponent {
+                script: "scripts/nested.lua".into(),
+            }));
+        }
+        nested
+            .save(&root.join("scenes/levels/level2.ember"))
+            .unwrap();
+        // Nested prefab.
+        let mut ps = Scene::new("p");
+        let pr = ps.create_object("Crate", None);
+        ps.object_mut(pr)
+            .unwrap()
+            .add_component(Component::Script(ScriptComponent {
+                script: "scripts/enemy.cs".into(),
+            }));
+        Prefab::from_scene(&ps, pr)
+            .unwrap()
+            .save(&root.join("prefabs/enemies/crate.prefab"))
+            .unwrap();
+        for rel in [
+            "scripts/entry.lua",
+            "scripts/nested.lua",
+            "scripts/enemy.cs",
+            "models/ball.glb",
+        ] {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        }
+        let report = cook(&root, &entry_path, &out).unwrap();
+        assert_eq!(report.runtimes, vec![Runtime::Lua, Runtime::Cs]);
+        let paths: Vec<&str> = report.files.iter().map(|f| f.path.as_str()).collect();
+        for expected in [
+            "scripts/entry.lua",
+            "scripts/nested.lua",
+            "scripts/enemy.cs",
+            "models/ball.glb",
+        ] {
+            assert!(paths.contains(&expected), "missing {expected}: {paths:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cook_rejects_reference_symlink_escaping_project() {
+        let root = temp_root("cook-ref-link");
+        let outside = temp_root("cook-ref-link-outside");
+        let out = temp_root("cook-ref-link-out");
+        std::fs::create_dir_all(root.join("models")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.glb"), b"secret").unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.glb"), root.join("models/link.glb"))
+            .unwrap();
+        let mut scene = Scene::new("s");
+        let obj = scene.create_object("Thing", None);
+        scene
+            .object_mut(obj)
+            .unwrap()
+            .add_component(Component::MeshRenderer(MeshRenderer {
+                mesh: MeshSource::Asset("models/link.glb".into()),
+                material: Material::default(),
+            }));
+        let scene_path = root.join("scene.ember");
+        scene.save(&scene_path).unwrap();
+        let err = cook(&root, &scene_path, &out).unwrap_err();
+        assert!(err.contains("escapes the project"), "{err}");
+        assert!(!out.join("models/link.glb").exists());
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&outside);
         let _ = std::fs::remove_dir_all(&out);

@@ -105,10 +105,12 @@ returns `1` and `Mathf.Round` rounds exact halves to the nearest even integer, m
 ### Random
 
 Lua: `Random.value()`, `Random.Range(min, max)` (integer arguments return an integer in
-`[min, max)`, float arguments return a float in `[min, max]`), `Random.InitState(seed)`,
+`[min, max)`, float arguments return a float in `[min, max)` — the upper bound is exclusive),
+`Random.InitState(seed)`,
 `Random.insideUnitCircle()`, `Random.onUnitSphere()`, `Random.insideUnitSphere()`.
-C#: the same names as properties/methods (`Random.value`, `Random.Range(...)`,
-`Random.insideUnitCircle`, `Random.onUnitSphere`, `Random.insideUnitSphere`, `Random.InitState`).
+C#: the same names as properties/methods (`Random.value`, `Random.Range(...)` with float
+ranges upper-exclusive, `Random.insideUnitCircle`, `Random.onUnitSphere`,
+`Random.insideUnitSphere`, `Random.InitState`).
 Lua uses a per-state LCG (deterministic across runs); C# uses `System.Random`. Not tied to the
 engine (no `Random.rotation`).
 

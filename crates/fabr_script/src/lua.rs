@@ -125,13 +125,15 @@ impl LuaBehaviour {
     }
 
     pub fn fixed_update(&self, runtime: &Runtime) -> Result<(), String> {
-        let fixed_step = runtime.with_state(|s| {
-            if s.fixed_delta_time > 0.0 {
+        let (frame, fixed_step) = runtime.with_state(|s| {
+            let fixed_step = if s.fixed_delta_time > 0.0 {
                 (s.fixed_time / s.fixed_delta_time).round() as u64
             } else {
                 0
-            }
+            };
+            (s.frame_count, fixed_step)
         });
+        self.notify_step("frame", frame)?;
         self.notify_step("fixed", fixed_step)?;
         call_hook(&self.lua, "FixedUpdate", ())
             .map_err(|e| format!("{}: {e}", self.path.display()))?;
