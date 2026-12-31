@@ -2068,4 +2068,44 @@ public class CamLight : FabrBehaviour
         );
         let _ = std::fs::remove_file(&path);
     }
+    #[test]
+    fn csharp_null_reference_is_logged_not_fatal() {
+        let path = temp_script(
+            "NreProbe.cs",
+            r#"
+using Fabr;
+
+public class NreProbe : FabrBehaviour
+{
+    public override void Update()
+    {
+        GameObject missing = null;
+        Debug.Log("before " + missing.name);
+    }
+}
+"#,
+        );
+        let scene = scripted_scene(&path);
+        let mut engine = ScriptEngine::new(&scene);
+        if engine.errors().iter().any(|e| e.contains("dotnet")) {
+            let _ = std::fs::remove_file(&path);
+            eprintln!("skipping C# test: dotnet unavailable");
+            return;
+        }
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        engine.update(0.05);
+        let logs = engine.logs();
+        assert!(
+            logs.iter()
+                .any(|l| l.contains("[csharp exception] NullReferenceException")),
+            "{logs:?}"
+        );
+        engine.update(0.05);
+        assert_eq!(
+            engine.script_count(),
+            1,
+            "behaviour stays alive after an exception"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
 }

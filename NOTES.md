@@ -198,3 +198,18 @@ Real Wayland display, vsync off, MAILBOX, 200 frames (1M) / 300 frames (10k), in
   `csharp_camera_main_and_light_access`. Workspace **100 tests pass**, clippy/fmt clean.
 - Docs: `docs/sdk/assets.md` (Camera and Light section); API coverage rows updated.
 - Benchmarks after step re-run below — no regressions.
+
+## Fix — C# NullReferenceException crash (hostfxr foreign thread)
+
+- Root cause (found from core dump with `eu-stack` + `eu-readelf -n`): CoreCLR's SIGSEGV handler
+  crashing in `ExecuteHandlerOnCustomStack` when a hardware null-check fault happens on a thread
+  not created by CoreCLR (Rust test thread / winit main thread). Repro: `NullReferenceException`
+  from `missing.name` segfaulted the process; explicit `throw new Exception` was caught fine;
+  the same NRE on a `System.Threading.Thread` was caught fine.
+- Fix: `ScriptHost` in `Fabr.Runtime.cs` now owns a dedicated managed worker thread
+  (`FabrScriptHost`, `BlockingCollection<Action>`). Every `[UnmanagedCallersOnly]` entry point
+  marshals its work to that thread and waits, so all user code runs on a CoreCLR-created thread
+  where signal-handled exceptions (NRE etc.) translate correctly. Exceptions are logged as
+  `[csharp exception] Type: message` and the behaviour stays alive.
+- Test: `csharp_null_reference_is_logged_not_fatal` (was a segfault before the fix).
+  fabr_script: 31 tests pass (3 runs), clippy/fmt clean.

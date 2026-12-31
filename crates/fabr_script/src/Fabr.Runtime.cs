@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 namespace Fabr
 {
@@ -1460,6 +1461,68 @@ namespace Fabr
         private static readonly Dictionary<long, FabrBehaviour> Instances = new();
         private static long nextId = 1;
         private static Type behaviourType;
+        private static readonly System.Collections.Concurrent.BlockingCollection<Action> Work =
+            new(new System.Collections.Concurrent.ConcurrentQueue<Action>());
+        private static Thread worker;
+
+        // All script hooks run on a thread created by the .NET runtime. CoreCLR's signal handler
+        // cannot translate a hardware fault (e.g. NullReferenceException) on a thread it did not
+        // create, so foreign-thread entry points marshal the call here and wait for it.
+        private static readonly object WorkerGate = new object();
+
+        private static void EnsureWorker()
+        {
+            lock (WorkerGate)
+            {
+                if (worker != null)
+                {
+                    return;
+                }
+                worker = new Thread(() =>
+                {
+                    foreach (Action action in Work.GetConsumingEnumerable())
+                    {
+                        try
+                        {
+                            action();
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.Log("[csharp exception] " + ex.GetType().Name + ": " + ex.Message);
+                        }
+                    }
+                });
+                worker.IsBackground = true;
+                worker.Name = "FabrScriptHost";
+                worker.Start();
+            }
+        }
+
+        private static void Run(Action action)
+        {
+            if (worker == null)
+            {
+                EnsureWorker();
+            }
+            if (Thread.CurrentThread == worker)
+            {
+                action();
+                return;
+            }
+            using ManualResetEventSlim done = new ManualResetEventSlim(false);
+            Work.Add(() =>
+            {
+                try
+                {
+                    action();
+                }
+                finally
+                {
+                    done.Set();
+                }
+            });
+            done.Wait();
+        }
 
         private static void Bind(IntPtr host)
         {
@@ -1486,17 +1549,22 @@ namespace Fabr
         [UnmanagedCallersOnly]
         public static long Create(IntPtr host, ulong objectHandle)
         {
-            Bind(host);
-            EnsureType();
-            if (behaviourType == null)
+            long created = 0;
+            Run(() =>
             {
-                return 0;
-            }
-            var behaviour = (FabrBehaviour)Activator.CreateInstance(behaviourType);
-            behaviour.__go = new GameObject(objectHandle);
-            long id = nextId++;
-            Instances[id] = behaviour;
-            return id;
+                Bind(host);
+                EnsureType();
+                if (behaviourType == null)
+                {
+                    return;
+                }
+                var behaviour = (FabrBehaviour)Activator.CreateInstance(behaviourType);
+                behaviour.__go = new GameObject(objectHandle);
+                long id = nextId++;
+                Instances[id] = behaviour;
+                created = id;
+            });
+            return created;
         }
 
         private static void Safe(Action action)
@@ -1514,118 +1582,145 @@ namespace Fabr
         [UnmanagedCallersOnly]
         public static void Awake(long id, IntPtr host, ulong objectHandle)
         {
-            if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+            Run(() =>
             {
-                return;
-            }
-            Bind(host);
-            Safe(() => behaviour.Awake());
+                if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+                {
+                    return;
+                }
+                Bind(host);
+                Safe(() => behaviour.Awake());
+            });
         }
 
         [UnmanagedCallersOnly]
         public static void OnEnable(long id, IntPtr host, ulong objectHandle)
         {
-            if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+            Run(() =>
             {
-                return;
-            }
-            Bind(host);
-            Safe(() => behaviour.OnEnable());
+                if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+                {
+                    return;
+                }
+                Bind(host);
+                Safe(() => behaviour.OnEnable());
+            });
         }
 
         [UnmanagedCallersOnly]
         public static void OnDisable(long id, IntPtr host, ulong objectHandle)
         {
-            if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+            Run(() =>
             {
-                return;
-            }
-            Bind(host);
-            Safe(() => behaviour.OnDisable());
+                if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+                {
+                    return;
+                }
+                Bind(host);
+                Safe(() => behaviour.OnDisable());
+            });
         }
 
         [UnmanagedCallersOnly]
         public static void OnDestroy(long id, IntPtr host, ulong objectHandle)
         {
-            if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+            Run(() =>
             {
-                return;
-            }
-            Bind(host);
-            Safe(() => behaviour.OnDestroy());
+                if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+                {
+                    return;
+                }
+                Bind(host);
+                Safe(() => behaviour.OnDestroy());
+            });
         }
 
         [UnmanagedCallersOnly]
         public static void Start(long id, IntPtr host, ulong objectHandle)
         {
-            if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+            Run(() =>
             {
-                return;
-            }
-            Bind(host);
-            Time.Refresh();
-            Safe(() => behaviour.Start());
+                if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+                {
+                    return;
+                }
+                Bind(host);
+                Time.Refresh();
+                Safe(() => behaviour.Start());
+            });
         }
 
         [UnmanagedCallersOnly]
         public static void FixedUpdate(long id, IntPtr host, ulong objectHandle, float dt)
         {
-            if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+            Run(() =>
             {
-                return;
-            }
-            Bind(host);
-            Time.Refresh();
-            Safe(() => behaviour.FixedUpdate());
+                if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+                {
+                    return;
+                }
+                Bind(host);
+                Time.Refresh();
+                Safe(() => behaviour.FixedUpdate());
+            });
         }
 
         [UnmanagedCallersOnly]
         public static void LateUpdate(long id, IntPtr host, ulong objectHandle, float dt)
         {
-            if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+            Run(() =>
             {
-                return;
-            }
-            Bind(host);
-            Time.Refresh();
-            Safe(() => behaviour.LateUpdate());
+                if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+                {
+                    return;
+                }
+                Bind(host);
+                Time.Refresh();
+                Safe(() => behaviour.LateUpdate());
+            });
         }
 
         [UnmanagedCallersOnly]
         public static void Trigger(long id, IntPtr host, ulong objectHandle, ulong other, int entered)
         {
-            if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+            Run(() =>
             {
-                return;
-            }
-            Bind(host);
-            var otherGo = new GameObject(other);
-            if (entered != 0)
-            {
-                Safe(() => behaviour.OnTriggerEnter(otherGo));
-            }
-            else
-            {
-                Safe(() => behaviour.OnTriggerExit(otherGo));
-            }
+                if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+                {
+                    return;
+                }
+                Bind(host);
+                var otherGo = new GameObject(other);
+                if (entered != 0)
+                {
+                    Safe(() => behaviour.OnTriggerEnter(otherGo));
+                }
+                else
+                {
+                    Safe(() => behaviour.OnTriggerExit(otherGo));
+                }
+            });
         }
 
         [UnmanagedCallersOnly]
         public static void Update(long id, IntPtr host, ulong objectHandle, float dt)
         {
-            if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+            Run(() =>
             {
-                return;
-            }
-            Bind(host);
-            Time.Refresh();
-            Safe(() => behaviour.Update());
+                if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+                {
+                    return;
+                }
+                Bind(host);
+                Time.Refresh();
+                Safe(() => behaviour.Update());
+            });
         }
 
         [UnmanagedCallersOnly]
         public static void Destroy(long id)
         {
-            Instances.Remove(id);
+            Run(() => Instances.Remove(id));
         }
     }
 }
