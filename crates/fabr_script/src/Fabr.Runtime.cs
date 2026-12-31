@@ -556,6 +556,14 @@ namespace Fabr
             {
                 return (T)(object)new SphereCollider(handle);
             }
+            if (typeof(T) == typeof(MeshRenderer))
+            {
+                return (T)(object)new MeshRenderer(handle);
+            }
+            if (typeof(T) == typeof(SpriteRenderer))
+            {
+                return (T)(object)new SpriteRenderer(handle);
+            }
             return null;
         }
     }
@@ -597,6 +605,14 @@ namespace Fabr
             {
                 return (T)(object)new SphereCollider(handle);
             }
+            if (typeof(T) == typeof(MeshRenderer))
+            {
+                return (T)(object)new MeshRenderer(handle);
+            }
+            if (typeof(T) == typeof(SpriteRenderer))
+            {
+                return (T)(object)new SpriteRenderer(handle);
+            }
             return null;
         }
     }
@@ -623,6 +639,78 @@ namespace Fabr
     public class SphereCollider : Component
     {
         internal SphereCollider(ulong handle) : base(handle) { }
+    }
+
+    public class MeshRenderer : Component
+    {
+        internal MeshRenderer(ulong handle) : base(handle) { }
+
+        public string mesh
+        {
+            get => Native.Str1(60, handle);
+            set => Native.VoidStr(59, handle, value);
+        }
+
+        public Vector3 color
+        {
+            get => Native.GetVec(62, handle);
+            set
+            {
+                if (value == null)
+                {
+                    value = Vector3.one;
+                }
+                Native.SetVec(61, handle, new Vector3(Math.Max(0f, value.x), Math.Max(0f, value.y), Math.Max(0f, value.z)));
+            }
+        }
+
+        public float metallic
+        {
+            get => (float)Native.Number1(72, handle);
+            set => Native.VoidNum(63, handle, value);
+        }
+
+        public float roughness
+        {
+            get => (float)Native.Number1(73, handle);
+            set => Native.VoidNum(64, handle, value);
+        }
+
+        public string texture
+        {
+            get => Native.Str1(66, handle);
+            set => Native.VoidOptStr(65, handle, value);
+        }
+
+        public string shader
+        {
+            get => Native.Str1(68, handle);
+            set => Native.VoidStr(67, handle, value);
+        }
+    }
+
+    public class SpriteRenderer : Component
+    {
+        internal SpriteRenderer(ulong handle) : base(handle) { }
+
+        public string texture
+        {
+            set => Native.VoidOptStr(69, handle, value);
+        }
+
+        public Vector3 color
+        {
+            set
+            {
+                if (value == null)
+                {
+                    value = Vector3.one;
+                }
+                Native.SetVec(70, handle, value);
+            }
+        }
+
+        public void SetSize(float width, float height) => Native.VoidNums(71, handle, width, height);
     }
 
     public class Transform
@@ -1115,6 +1203,67 @@ namespace Fabr
                 new FabrVal { kind = 3, x = v.x, y = v.y, z = v.z },
             });
             return r.kind == 3 ? new Vector3((float)r.x, (float)r.y, (float)r.z) : new Vector3();
+        }
+
+        internal static string Str1(uint op, ulong h)
+        {
+            FabrVal r = Invoke(op, new[] { new FabrVal { kind = 4, num = h } });
+            if (r.kind != 5 || r.ptr == IntPtr.Zero || r.len == 0)
+            {
+                return "";
+            }
+            byte[] buf = new byte[r.len];
+            Marshal.Copy(r.ptr, buf, 0, (int)r.len);
+            return Encoding.UTF8.GetString(buf);
+        }
+
+        internal static void VoidStr(uint op, ulong h, string s)
+        {
+            IntPtr alloc = IntPtr.Zero;
+            try
+            {
+                FabrVal sv = Str(ref alloc, s);
+                Invoke(op, new[] { new FabrVal { kind = 4, num = h }, sv });
+            }
+            finally
+            {
+                if (alloc != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(alloc);
+                }
+            }
+        }
+
+        internal static void VoidOptStr(uint op, ulong h, string s)
+        {
+            IntPtr alloc = IntPtr.Zero;
+            try
+            {
+                FabrVal sv = string.IsNullOrEmpty(s) ? new FabrVal { kind = 0 } : Str(ref alloc, s);
+                Invoke(op, new[] { new FabrVal { kind = 4, num = h }, sv });
+            }
+            finally
+            {
+                if (alloc != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(alloc);
+                }
+            }
+        }
+
+        internal static void VoidNum(uint op, ulong h, double v)
+        {
+            Invoke(op, new[] { new FabrVal { kind = 4, num = h }, new FabrVal { kind = 2, num = v } });
+        }
+
+        internal static void VoidNums(uint op, ulong h, double a, double b)
+        {
+            Invoke(op, new[]
+            {
+                new FabrVal { kind = 4, num = h },
+                new FabrVal { kind = 2, num = a },
+                new FabrVal { kind = 2, num = b },
+            });
         }
 
         internal static bool Key(uint op, int key)

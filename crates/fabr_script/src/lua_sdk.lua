@@ -565,6 +565,73 @@ wrap_audiosource = function(h)
   return setmetatable({ _h = h }, audiosource_mt)
 end
 
+local meshrenderer_mt = {}
+meshrenderer_mt.__index = function(self, key)
+  local h = self._h
+  if key == "mesh" then
+    return F.get_mesh(h)
+  elseif key == "color" then
+    return vec(F.get_material_color(h))
+  elseif key == "metallic" then
+    return F.get_material_metallic(h)
+  elseif key == "roughness" then
+    return F.get_material_roughness(h)
+  elseif key == "texture" then
+    return F.get_material_texture(h)
+  elseif key == "shader" then
+    return F.get_material_shader(h)
+  end
+  return nil
+end
+meshrenderer_mt.__newindex = function(self, key, value)
+  local h = self._h
+  if key == "mesh" then
+    F.set_mesh(h, tostring(value))
+  elseif key == "color" then
+    F.set_material_color(h, value.x or 1, value.y or 1, value.z or 1)
+  elseif key == "metallic" then
+    F.set_material_metallic(h, value)
+  elseif key == "roughness" then
+    F.set_material_roughness(h, value)
+  elseif key == "texture" then
+    F.set_material_texture(h, value)
+  elseif key == "shader" then
+    F.set_material_shader(h, tostring(value))
+  else
+    rawset(self, key, value)
+  end
+end
+local function wrap_meshrenderer(h)
+  return setmetatable({ _h = h }, meshrenderer_mt)
+end
+
+local spriterenderer_mt = {}
+spriterenderer_mt.__index = function(self, key)
+  if key == "texture" then
+    return self._texture
+  elseif key == "color" then
+    return self._color or vec(1, 1, 1)
+  end
+  return nil
+end
+spriterenderer_mt.__newindex = function(self, key, value)
+  local h = self._h
+  if key == "texture" then
+    self._texture = value
+    F.set_sprite_texture(h, value)
+  elseif key == "color" then
+    self._color = value
+    F.set_sprite_color(h, value.x or 1, value.y or 1, value.z or 1)
+  elseif key == "size" then
+    F.set_sprite_size(h, value.x or 1, value.y or 1)
+  else
+    rawset(self, key, value)
+  end
+end
+local function wrap_spriterenderer(h)
+  return setmetatable({ _h = h }, spriterenderer_mt)
+end
+
 local gameobject_mt = {}
 gameobject_mt.__index = function(self, key)
   local h = self._h
@@ -591,6 +658,16 @@ gameobject_mt.__index = function(self, key)
           return nil
         end
         return wrap_audiosource(self._h)
+      elseif name == "MeshRenderer" then
+        if not F.has_component(self._h, name) then
+          return nil
+        end
+        return wrap_meshrenderer(self._h)
+      elseif name == "SpriteRenderer" then
+        if not F.has_component(self._h, name) then
+          return nil
+        end
+        return wrap_spriterenderer(self._h)
       end
       return nil
     end

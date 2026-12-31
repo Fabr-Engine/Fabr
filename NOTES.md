@@ -112,3 +112,24 @@ Real Wayland display, vsync off, MAILBOX, 200 frames (1M) / 300 frames (10k), in
   Workspace 88 passed, clippy/fmt clean.
 - Docs: `docs/sdk/prefabs.md`; API coverage updated.
 - Benchmarks: **10k 0.802 ms** (prev 0.794, +1.0%), **1M 14.58 ms** (prev 14.59). No regression.
+
+## Step 6 — Mesh, texture and material loading
+
+- Ops 59-73: `SetMesh`/`GetMesh`, material color/metallic/roughness/texture/shader get+set,
+  `SetMaterialMetallic`/`Roughness` clamped 0..1, texture nil/"" clears, sprite
+  texture/color/size. All mutate the world's `MeshRenderer`/`SpriteRenderer` and bump the world
+  revision so the player rebuilds the render list.
+- Player `AssetCache`: dropped per-handle material caches (`object_materials`/`sprite_materials`)
+  and looks up the material key from the `(Material, texture)` state instead, so script material
+  edits are picked up on rebuild without per-object memory. Models/textures load on first use
+  from any cooked path.
+- `fabr_build::cook`: copies the whole `assets/` and `prefabs/` trees (recursive) so scripts can
+  assign assets not referenced by the scene.
+- Lua `GetComponent("MeshRenderer")` / `GetComponent("SpriteRenderer")` wrappers; C#
+  `MeshRenderer` / `SpriteRenderer` component classes; Rust `Context` accessors.
+- Tests: `runtime_mesh_material_and_sprite_ops`, `lua_script_edits_meshrenderer_material`,
+  `csharp_script_edits_meshrenderer_material`; `cooks_prefab_directory` also checks an
+  unreferenced asset is cooked. Workspace 91 passed, clippy/fmt clean.
+- Docs: `docs/sdk/assets.md`; API coverage updated.
+- Benchmarks after step: **10k 0.752 ms** (prev 0.802, -6%), **1M 14.60 ms** (prev 14.58),
+  RSS 1M 760 MB (intermediate version with per-handle material cache hit 906 MB; removed).

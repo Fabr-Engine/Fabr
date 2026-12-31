@@ -19,7 +19,7 @@ pub use value::Value;
 mod tests {
     use super::*;
     use fabr_math::Vec3;
-    use fabr_scene::{Component, Scene, ScriptComponent, Transform};
+    use fabr_scene::{Component, MeshRenderer, Scene, ScriptComponent, ShaderKind, Transform};
     use fabr_world::World;
     use std::path::PathBuf;
 
@@ -1270,5 +1270,272 @@ public class PrefabSpawn : FabrBehaviour
         );
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir_all(prefab.parent().unwrap());
+    }
+    #[test]
+    fn runtime_mesh_material_and_sprite_ops() {
+        let rt = Runtime::new(World::new());
+        let Value::Handle(cube) = rt
+            .execute(
+                Op::CreatePrimitive,
+                &[Value::Str("Cube".into()), Value::Nil],
+            )
+            .unwrap()
+        else {
+            panic!("cube");
+        };
+        assert_eq!(
+            rt.execute(Op::GetMesh, &[Value::Handle(cube)]).unwrap(),
+            Value::Str("Cube".into())
+        );
+        rt.execute(
+            Op::SetMesh,
+            &[
+                Value::Handle(cube),
+                Value::Str("assets/models/crate.glb".into()),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            rt.execute(Op::GetMesh, &[Value::Handle(cube)]).unwrap(),
+            Value::Str("assets/models/crate.glb".into())
+        );
+        rt.execute(
+            Op::SetMaterialColor,
+            &[Value::Handle(cube), Value::Vec3([0.2, 0.4, 0.8])],
+        )
+        .unwrap();
+        assert_eq!(
+            rt.execute(Op::GetMaterialColor, &[Value::Handle(cube)])
+                .unwrap(),
+            Value::Vec3([0.2, 0.4, 0.8])
+        );
+        rt.execute(
+            Op::SetMaterialMetallic,
+            &[Value::Handle(cube), Value::Num(0.75)],
+        )
+        .unwrap();
+        rt.execute(
+            Op::SetMaterialRoughness,
+            &[Value::Handle(cube), Value::Num(0.25)],
+        )
+        .unwrap();
+        assert_eq!(
+            rt.execute(Op::GetMaterialMetallic, &[Value::Handle(cube)])
+                .unwrap(),
+            Value::Num(0.75)
+        );
+        assert_eq!(
+            rt.execute(Op::GetMaterialRoughness, &[Value::Handle(cube)])
+                .unwrap(),
+            Value::Num(0.25)
+        );
+        // Out-of-range values are clamped like Unity's 0..1 material sliders.
+        rt.execute(
+            Op::SetMaterialMetallic,
+            &[Value::Handle(cube), Value::Num(5.0)],
+        )
+        .unwrap();
+        assert_eq!(
+            rt.execute(Op::GetMaterialMetallic, &[Value::Handle(cube)])
+                .unwrap(),
+            Value::Num(1.0)
+        );
+        rt.execute(
+            Op::SetMaterialTexture,
+            &[
+                Value::Handle(cube),
+                Value::Str("assets/textures/checker.png".into()),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            rt.execute(Op::GetMaterialTexture, &[Value::Handle(cube)])
+                .unwrap(),
+            Value::Str("assets/textures/checker.png".into())
+        );
+        rt.execute(
+            Op::SetMaterialShader,
+            &[Value::Handle(cube), Value::Str("Unlit".into())],
+        )
+        .unwrap();
+        assert_eq!(
+            rt.execute(Op::GetMaterialShader, &[Value::Handle(cube)])
+                .unwrap(),
+            Value::Str("Unlit".into())
+        );
+        assert!(
+            rt.execute(
+                Op::SetMaterialShader,
+                &[Value::Handle(cube), Value::Str("Nope".into())],
+            )
+            .is_err()
+        );
+        rt.execute(Op::SetMaterialTexture, &[Value::Handle(cube), Value::Nil])
+            .unwrap();
+        assert_eq!(
+            rt.execute(Op::GetMaterialTexture, &[Value::Handle(cube)])
+                .unwrap(),
+            Value::Str(String::new())
+        );
+
+        // An object without a MeshRenderer reports a clear error.
+        let Value::Handle(empty) = rt
+            .execute(
+                Op::CreateGameObject,
+                &[Value::Str("Empty".into()), Value::Nil],
+            )
+            .unwrap()
+        else {
+            panic!("empty");
+        };
+        assert!(
+            rt.execute(
+                Op::SetMesh,
+                &[Value::Handle(empty), Value::Str("Cube".into())]
+            )
+            .is_err()
+        );
+
+        // Sprite ops.
+        rt.execute(
+            Op::AddComponent,
+            &[Value::Handle(empty), Value::Str("SpriteRenderer".into())],
+        )
+        .unwrap();
+        rt.execute(
+            Op::SetSpriteTexture,
+            &[
+                Value::Handle(empty),
+                Value::Str("assets/textures/checker.png".into()),
+            ],
+        )
+        .unwrap();
+        rt.execute(
+            Op::SetSpriteColor,
+            &[Value::Handle(empty), Value::Vec3([1.0, 0.0, 0.5])],
+        )
+        .unwrap();
+        rt.execute(
+            Op::SetSpriteSize,
+            &[Value::Handle(empty), Value::Num(2.0), Value::Num(3.0)],
+        )
+        .unwrap();
+        let world = rt.with_state(|s| s.world.clone());
+        let sprite = world
+            .get::<fabr_scene::SpriteRenderer>(fabr_core::Handle::from_bits(empty))
+            .unwrap();
+        assert_eq!(sprite.texture, "assets/textures/checker.png");
+        assert_eq!(sprite.color, [1.0, 0.0, 0.5, 1.0]);
+        assert_eq!(sprite.size, fabr_math::Vec2::new(2.0, 3.0));
+    }
+    #[test]
+    fn lua_script_edits_meshrenderer_material() {
+        let path = temp_script(
+            "material.lua",
+            r#"
+function Start()
+  local r = gameObject:GetComponent("MeshRenderer")
+  Debug.Log("mesh " .. r.mesh .. " shader " .. r.shader)
+  r.mesh = "Sphere"
+  r.color = Vector3(0.25, 0.5, 0.75)
+  r.metallic = 0.8
+  r.roughness = 0.3
+  r.texture = "assets/textures/checker.png"
+  r.shader = "Unlit"
+  Debug.Log("after " .. r.mesh .. " " .. r.shader .. " " .. r.texture)
+  Debug.Log(string.format("color %.2f %.2f %.2f metal %.1f rough %.1f", r.color.x, r.color.y, r.color.z, r.metallic, r.roughness))
+end
+function Update() end
+"#,
+        );
+        let mut scene = Scene::new("t");
+        let cube = scene.create_object("Cube", None);
+        {
+            let obj = scene.object_mut(cube).unwrap();
+            obj.add_component(Component::MeshRenderer(MeshRenderer::default()));
+            obj.add_component(Component::Script(ScriptComponent {
+                script: path.to_string_lossy().into_owned(),
+            }));
+        }
+        let engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert!(
+            logs.contains(&"mesh Cube shader Pbr".to_owned()),
+            "{logs:?}"
+        );
+        assert!(
+            logs.contains(&"after Sphere Unlit assets/textures/checker.png".to_owned()),
+            "{logs:?}"
+        );
+        assert!(
+            logs.contains(&"color 0.25 0.50 0.75 metal 0.8 rough 0.3".to_owned()),
+            "{logs:?}"
+        );
+        let world = engine.world();
+        let (handle, _) = world.objects().find(|(_, o)| o.name == "Cube").unwrap();
+        let renderer = world.get::<fabr_scene::MeshRenderer>(handle).unwrap();
+        assert_eq!(renderer.mesh.label(), "Sphere");
+        assert_eq!(renderer.material.base_color, [0.25, 0.5, 0.75, 1.0]);
+        assert_eq!(renderer.material.metallic, 0.8);
+        assert_eq!(renderer.material.roughness, 0.3);
+        assert_eq!(
+            renderer.material.texture.as_deref(),
+            Some("assets/textures/checker.png")
+        );
+        assert_eq!(renderer.material.shader, ShaderKind::Unlit);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn csharp_script_edits_meshrenderer_material() {
+        let path = temp_script(
+            "MaterialEdit.cs",
+            r#"
+using System.Globalization;
+using Fabr;
+
+public class MaterialEdit : FabrBehaviour
+{
+    public override void Start()
+    {
+        MeshRenderer r = gameObject.GetComponent<MeshRenderer>();
+        Debug.Log("cs mesh " + r.mesh + " " + r.shader);
+        r.mesh = "Sphere";
+        r.color = new Vector3(0.25f, 0.5f, 0.75f);
+        r.metallic = 0.8f;
+        r.roughness = 0.3f;
+        r.texture = "assets/textures/checker.png";
+        r.shader = "Unlit";
+        Debug.Log("cs after " + r.mesh + " " + r.shader + " " + r.texture + " " + r.metallic.ToString("0.0", CultureInfo.InvariantCulture) + " " + r.roughness.ToString("0.0", CultureInfo.InvariantCulture));
+    }
+
+    public override void Update() { }
+}
+"#,
+        );
+        let mut scene = Scene::new("t");
+        let cube = scene.create_object("Cube", None);
+        {
+            let obj = scene.object_mut(cube).unwrap();
+            obj.add_component(Component::MeshRenderer(MeshRenderer::default()));
+            obj.add_component(Component::Script(ScriptComponent {
+                script: path.to_string_lossy().into_owned(),
+            }));
+        }
+        let engine = ScriptEngine::new(&scene);
+        if engine.errors().iter().any(|e| e.contains("dotnet")) {
+            let _ = std::fs::remove_file(&path);
+            eprintln!("skipping C# test: dotnet unavailable");
+            return;
+        }
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert!(logs.contains(&"cs mesh Cube Pbr".to_owned()), "{logs:?}");
+        assert!(
+            logs.contains(&"cs after Sphere Unlit assets/textures/checker.png 0.8 0.3".to_owned()),
+            "{logs:?}"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 }

@@ -408,6 +408,102 @@ impl<'a> Context<'a> {
         matches!(self.call(Op::AnyKeyDown, &[]), Ok(Value::Bool(true)))
     }
 
+    /// Unity: `MeshRenderer.mesh` by primitive name ("Cube", "Sphere", "Plane") or asset path.
+    pub fn set_mesh(&self, handle: u64, mesh: &str) {
+        let _ = self.call(
+            Op::SetMesh,
+            &[Value::Handle(handle), Value::Str(mesh.to_owned())],
+        );
+    }
+
+    pub fn mesh(&self, handle: u64) -> String {
+        match self.call(Op::GetMesh, &[Value::Handle(handle)]) {
+            Ok(Value::Str(s)) => s,
+            _ => String::new(),
+        }
+    }
+
+    /// Unity: `Material.color` (base colour RGB).
+    pub fn set_material_color(&self, handle: u64, color: Vec3) {
+        let _ = self.call(Op::SetMaterialColor, &[Value::Handle(handle), vec3(color)]);
+    }
+
+    pub fn material_color(&self, handle: u64) -> Vec3 {
+        match self.call(Op::GetMaterialColor, &[Value::Handle(handle)]) {
+            Ok(Value::Vec3(v)) => Vec3::from_array(v),
+            _ => Vec3::ONE,
+        }
+    }
+
+    pub fn set_material_metallic(&self, handle: u64, value: f32) {
+        let _ = self.call(
+            Op::SetMaterialMetallic,
+            &[Value::Handle(handle), Value::Num(f64::from(value))],
+        );
+    }
+
+    pub fn set_material_roughness(&self, handle: u64, value: f32) {
+        let _ = self.call(
+            Op::SetMaterialRoughness,
+            &[Value::Handle(handle), Value::Num(f64::from(value))],
+        );
+    }
+
+    /// Unity: `Material.mainTexture` (PNG path relative to the project root, `None` clears).
+    pub fn set_material_texture(&self, handle: u64, path: Option<&str>) {
+        let value = match path {
+            Some(p) => Value::Str(p.to_owned()),
+            None => Value::Nil,
+        };
+        let _ = self.call(Op::SetMaterialTexture, &[Value::Handle(handle), value]);
+    }
+
+    pub fn material_texture(&self, handle: u64) -> String {
+        match self.call(Op::GetMaterialTexture, &[Value::Handle(handle)]) {
+            Ok(Value::Str(s)) => s,
+            _ => String::new(),
+        }
+    }
+
+    /// Unity: `Material.shader` ("Pbr", "Unlit", "Sprite").
+    pub fn set_material_shader(&self, handle: u64, shader: &str) {
+        let _ = self.call(
+            Op::SetMaterialShader,
+            &[Value::Handle(handle), Value::Str(shader.to_owned())],
+        );
+    }
+
+    pub fn material_shader(&self, handle: u64) -> String {
+        match self.call(Op::GetMaterialShader, &[Value::Handle(handle)]) {
+            Ok(Value::Str(s)) => s,
+            _ => String::new(),
+        }
+    }
+
+    /// Unity: `SpriteRenderer.sprite` (PNG path).
+    pub fn set_sprite_texture(&self, handle: u64, path: Option<&str>) {
+        let value = match path {
+            Some(p) => Value::Str(p.to_owned()),
+            None => Value::Nil,
+        };
+        let _ = self.call(Op::SetSpriteTexture, &[Value::Handle(handle), value]);
+    }
+
+    pub fn set_sprite_color(&self, handle: u64, color: Vec3) {
+        let _ = self.call(Op::SetSpriteColor, &[Value::Handle(handle), vec3(color)]);
+    }
+
+    pub fn set_sprite_size(&self, handle: u64, width: f32, height: f32) {
+        let _ = self.call(
+            Op::SetSpriteSize,
+            &[
+                Value::Handle(handle),
+                Value::Num(f64::from(width)),
+                Value::Num(f64::from(height)),
+            ],
+        );
+    }
+
     /// Own transform (`transform` in Unity).
     pub fn transform(&self) -> TransformAccess<'_, 'a> {
         TransformAccess {

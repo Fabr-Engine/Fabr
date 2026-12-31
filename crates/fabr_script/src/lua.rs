@@ -627,11 +627,170 @@ fn build_lua(runtime: &Runtime) -> mlua::Result<Lua> {
         })?,
     )?;
 
+    let rt = runtime.clone();
+    fabr.set(
+        "set_mesh",
+        lua.create_function(move |_, (h, spec): (u64, String)| -> mlua::Result<()> {
+            rt.execute(Op::SetMesh, &[Value::Handle(h), Value::Str(spec)])
+                .map_err(rt_err)?;
+            Ok(())
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "get_mesh",
+        lua.create_function(move |_, h: u64| -> mlua::Result<String> {
+            str_ret(&rt, Op::GetMesh, &[Value::Handle(h)])
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "set_material_color",
+        lua.create_function(
+            move |_, (h, x, y, z): (u64, f64, f64, f64)| -> mlua::Result<()> {
+                rt.execute(
+                    Op::SetMaterialColor,
+                    &[
+                        Value::Handle(h),
+                        Value::Vec3([x as f32, y as f32, z as f32]),
+                    ],
+                )
+                .map_err(rt_err)?;
+                Ok(())
+            },
+        )?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "get_material_color",
+        lua.create_function(move |_, h: u64| -> mlua::Result<(f64, f64, f64)> {
+            vec3_ret(&rt, Op::GetMaterialColor, h)
+        })?,
+    )?;
+    for (name, op) in [
+        ("set_material_metallic", Op::SetMaterialMetallic),
+        ("set_material_roughness", Op::SetMaterialRoughness),
+    ] {
+        let rt = runtime.clone();
+        fabr.set(
+            name,
+            lua.create_function(move |_, (h, v): (u64, f64)| -> mlua::Result<()> {
+                rt.execute(op, &[Value::Handle(h), Value::Num(v)])
+                    .map_err(rt_err)?;
+                Ok(())
+            })?,
+        )?;
+    }
+    for (name, op) in [
+        ("get_material_metallic", Op::GetMaterialMetallic),
+        ("get_material_roughness", Op::GetMaterialRoughness),
+    ] {
+        let rt = runtime.clone();
+        fabr.set(
+            name,
+            lua.create_function(move |_, h: u64| -> mlua::Result<f64> {
+                Ok(match rt.execute(op, &[Value::Handle(h)]).map_err(rt_err)? {
+                    Value::Num(n) => n,
+                    _ => 0.0,
+                })
+            })?,
+        )?;
+    }
+    let rt = runtime.clone();
+    fabr.set(
+        "set_material_texture",
+        lua.create_function(
+            move |_, (h, path): (u64, Option<String>)| -> mlua::Result<()> {
+                let value = match path {
+                    Some(p) => Value::Str(p),
+                    None => Value::Nil,
+                };
+                rt.execute(Op::SetMaterialTexture, &[Value::Handle(h), value])
+                    .map_err(rt_err)?;
+                Ok(())
+            },
+        )?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "get_material_texture",
+        lua.create_function(move |_, h: u64| -> mlua::Result<String> {
+            str_ret(&rt, Op::GetMaterialTexture, &[Value::Handle(h)])
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "set_material_shader",
+        lua.create_function(move |_, (h, name): (u64, String)| -> mlua::Result<()> {
+            rt.execute(Op::SetMaterialShader, &[Value::Handle(h), Value::Str(name)])
+                .map_err(rt_err)?;
+            Ok(())
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "get_material_shader",
+        lua.create_function(move |_, h: u64| -> mlua::Result<String> {
+            str_ret(&rt, Op::GetMaterialShader, &[Value::Handle(h)])
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "set_sprite_texture",
+        lua.create_function(
+            move |_, (h, path): (u64, Option<String>)| -> mlua::Result<()> {
+                let value = match path {
+                    Some(p) => Value::Str(p),
+                    None => Value::Nil,
+                };
+                rt.execute(Op::SetSpriteTexture, &[Value::Handle(h), value])
+                    .map_err(rt_err)?;
+                Ok(())
+            },
+        )?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "set_sprite_color",
+        lua.create_function(
+            move |_, (h, x, y, z): (u64, f64, f64, f64)| -> mlua::Result<()> {
+                rt.execute(
+                    Op::SetSpriteColor,
+                    &[
+                        Value::Handle(h),
+                        Value::Vec3([x as f32, y as f32, z as f32]),
+                    ],
+                )
+                .map_err(rt_err)?;
+                Ok(())
+            },
+        )?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "set_sprite_size",
+        lua.create_function(move |_, (h, w, hh): (u64, f64, f64)| -> mlua::Result<()> {
+            rt.execute(
+                Op::SetSpriteSize,
+                &[Value::Handle(h), Value::Num(w), Value::Num(hh)],
+            )
+            .map_err(rt_err)?;
+            Ok(())
+        })?,
+    )?;
+
     lua.globals().set("_fabr", fabr)?;
     lua.load(include_str!("lua_sdk.lua"))
         .set_name("fabr_sdk")
         .exec()?;
     Ok(lua)
+}
+
+fn str_ret(runtime: &Runtime, op: Op, args: &[Value]) -> mlua::Result<String> {
+    match runtime.execute(op, args).map_err(rt_err)? {
+        Value::Str(s) => Ok(s),
+        other => Err(rt_err(format!("expected string, got {other:?}"))),
+    }
 }
 
 fn bool_ret(runtime: &Runtime, op: Op, args: &[Value]) -> mlua::Result<bool> {

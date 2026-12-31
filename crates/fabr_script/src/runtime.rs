@@ -12,7 +12,7 @@ use fabr_core::Handle;
 use fabr_math::{EulerRot, Quat, Vec3};
 use fabr_scene::{
     AudioListener, AudioSource, BoxCollider, Camera, Light, MeshKind, MeshRenderer, MeshSource,
-    Rigidbody, SphereCollider, SpriteRenderer, Transform,
+    Rigidbody, ShaderKind, SphereCollider, SpriteRenderer, Transform,
 };
 use fabr_world::{World, WorldObject};
 
@@ -80,6 +80,21 @@ pub enum Op {
     AnyKey = 56,
     AnyKeyDown = 57,
     InstantiatePrefab = 58,
+    SetMesh = 59,
+    GetMesh = 60,
+    SetMaterialColor = 61,
+    GetMaterialColor = 62,
+    SetMaterialMetallic = 63,
+    SetMaterialRoughness = 64,
+    SetMaterialTexture = 65,
+    GetMaterialTexture = 66,
+    SetMaterialShader = 67,
+    GetMaterialShader = 68,
+    SetSpriteTexture = 69,
+    SetSpriteColor = 70,
+    SetSpriteSize = 71,
+    GetMaterialMetallic = 72,
+    GetMaterialRoughness = 73,
 }
 
 impl Op {
@@ -143,6 +158,21 @@ impl Op {
             56 => Op::AnyKey,
             57 => Op::AnyKeyDown,
             58 => Op::InstantiatePrefab,
+            59 => Op::SetMesh,
+            60 => Op::GetMesh,
+            61 => Op::SetMaterialColor,
+            62 => Op::GetMaterialColor,
+            63 => Op::SetMaterialMetallic,
+            64 => Op::SetMaterialRoughness,
+            65 => Op::SetMaterialTexture,
+            66 => Op::GetMaterialTexture,
+            67 => Op::SetMaterialShader,
+            68 => Op::GetMaterialShader,
+            69 => Op::SetSpriteTexture,
+            70 => Op::SetSpriteColor,
+            71 => Op::SetSpriteSize,
+            72 => Op::GetMaterialMetallic,
+            73 => Op::GetMaterialRoughness,
             _ => return None,
         })
     }
@@ -673,6 +703,193 @@ impl RuntimeState {
                     .instantiate_prefab(&prefab, position, rotation, None)
                     .map(|h| Value::Handle(h.bits()))
                     .unwrap_or(Value::Nil))
+            }
+            Op::SetMesh => {
+                let handle = self.arg_handle(args, 0)?;
+                let spec = self.arg_str(args, 1)?;
+                let mesh = match spec.as_str() {
+                    "Cube" => MeshSource::Primitive(MeshKind::Cube),
+                    "Sphere" => MeshSource::Primitive(MeshKind::Sphere),
+                    "Plane" => MeshSource::Primitive(MeshKind::Plane),
+                    path if !path.trim().is_empty() => MeshSource::Asset(path.to_owned()),
+                    _ => return Err("SetMesh: empty mesh".to_owned()),
+                };
+                let h = self.object(handle)?;
+                let Some(renderer) = self.world.get_mut::<MeshRenderer>(h) else {
+                    return Err("SetMesh: object has no MeshRenderer".to_owned());
+                };
+                renderer.mesh = mesh;
+                self.world.note_hierarchy_change();
+                Ok(Value::Nil)
+            }
+            Op::GetMesh => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let renderer = self
+                    .world
+                    .get::<MeshRenderer>(h)
+                    .ok_or_else(|| "GetMesh: object has no MeshRenderer".to_owned())?;
+                Ok(Value::Str(renderer.mesh.label()))
+            }
+            Op::SetMaterialColor => {
+                let handle = self.arg_handle(args, 0)?;
+                let rgb = self.arg_vec3(args, 1)?;
+                let h = self.object(handle)?;
+                let Some(renderer) = self.world.get_mut::<MeshRenderer>(h) else {
+                    return Err("SetMaterialColor: object has no MeshRenderer".to_owned());
+                };
+                renderer.material.base_color =
+                    [rgb.x.max(0.0), rgb.y.max(0.0), rgb.z.max(0.0), 1.0];
+                self.world.note_hierarchy_change();
+                Ok(Value::Nil)
+            }
+            Op::GetMaterialColor => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let renderer = self
+                    .world
+                    .get::<MeshRenderer>(h)
+                    .ok_or_else(|| "GetMaterialColor: object has no MeshRenderer".to_owned())?;
+                let c = renderer.material.base_color;
+                Ok(Value::Vec3([c[0], c[1], c[2]]))
+            }
+            Op::SetMaterialMetallic => {
+                let handle = self.arg_handle(args, 0)?;
+                let value = args.get(1).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let h = self.object(handle)?;
+                let Some(renderer) = self.world.get_mut::<MeshRenderer>(h) else {
+                    return Err("SetMaterialMetallic: object has no MeshRenderer".to_owned());
+                };
+                renderer.material.metallic = value.clamp(0.0, 1.0);
+                self.world.note_hierarchy_change();
+                Ok(Value::Nil)
+            }
+            Op::SetMaterialRoughness => {
+                let handle = self.arg_handle(args, 0)?;
+                let value = args.get(1).and_then(Value::as_f64).unwrap_or(0.5) as f32;
+                let h = self.object(handle)?;
+                let Some(renderer) = self.world.get_mut::<MeshRenderer>(h) else {
+                    return Err("SetMaterialRoughness: object has no MeshRenderer".to_owned());
+                };
+                renderer.material.roughness = value.clamp(0.0, 1.0);
+                self.world.note_hierarchy_change();
+                Ok(Value::Nil)
+            }
+            Op::SetMaterialTexture => {
+                let handle = self.arg_handle(args, 0)?;
+                let path = match args.get(1) {
+                    Some(Value::Nil) | None => None,
+                    Some(Value::Str(s)) if s.trim().is_empty() => None,
+                    Some(Value::Str(s)) => Some(s.clone()),
+                    Some(_) => {
+                        return Err("SetMaterialTexture: expected a path string or nil".to_owned());
+                    }
+                };
+                let h = self.object(handle)?;
+                let Some(renderer) = self.world.get_mut::<MeshRenderer>(h) else {
+                    return Err("SetMaterialTexture: object has no MeshRenderer".to_owned());
+                };
+                renderer.material.texture = path;
+                self.world.note_hierarchy_change();
+                Ok(Value::Nil)
+            }
+            Op::GetMaterialTexture => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let renderer = self
+                    .world
+                    .get::<MeshRenderer>(h)
+                    .ok_or_else(|| "GetMaterialTexture: object has no MeshRenderer".to_owned())?;
+                Ok(Value::Str(
+                    renderer.material.texture.clone().unwrap_or_default(),
+                ))
+            }
+            Op::SetMaterialShader => {
+                let handle = self.arg_handle(args, 0)?;
+                let name = self.arg_str(args, 1)?;
+                let shader = match name.as_str() {
+                    "Pbr" => ShaderKind::Pbr,
+                    "Unlit" => ShaderKind::Unlit,
+                    "Sprite" => ShaderKind::Sprite,
+                    other => return Err(format!("SetMaterialShader: unknown shader {other}")),
+                };
+                let h = self.object(handle)?;
+                let Some(renderer) = self.world.get_mut::<MeshRenderer>(h) else {
+                    return Err("SetMaterialShader: object has no MeshRenderer".to_owned());
+                };
+                renderer.material.shader = shader;
+                self.world.note_hierarchy_change();
+                Ok(Value::Nil)
+            }
+            Op::GetMaterialShader => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let renderer = self
+                    .world
+                    .get::<MeshRenderer>(h)
+                    .ok_or_else(|| "GetMaterialShader: object has no MeshRenderer".to_owned())?;
+                let name = match renderer.material.shader {
+                    ShaderKind::Pbr => "Pbr",
+                    ShaderKind::Unlit => "Unlit",
+                    ShaderKind::Sprite => "Sprite",
+                };
+                Ok(Value::Str(name.to_owned()))
+            }
+            Op::GetMaterialMetallic => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let renderer = self
+                    .world
+                    .get::<MeshRenderer>(h)
+                    .ok_or_else(|| "GetMaterialMetallic: object has no MeshRenderer".to_owned())?;
+                Ok(Value::Num(f64::from(renderer.material.metallic)))
+            }
+            Op::GetMaterialRoughness => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let renderer = self
+                    .world
+                    .get::<MeshRenderer>(h)
+                    .ok_or_else(|| "GetMaterialRoughness: object has no MeshRenderer".to_owned())?;
+                Ok(Value::Num(f64::from(renderer.material.roughness)))
+            }
+            Op::SetSpriteTexture => {
+                let handle = self.arg_handle(args, 0)?;
+                let path = match args.get(1) {
+                    Some(Value::Nil) | None => String::new(),
+                    Some(Value::Str(s)) => s.clone(),
+                    Some(_) => return Err("SetSpriteTexture: expected a path string".to_owned()),
+                };
+                let h = self.object(handle)?;
+                let Some(sprite) = self.world.get_mut::<SpriteRenderer>(h) else {
+                    return Err("SetSpriteTexture: object has no SpriteRenderer".to_owned());
+                };
+                sprite.texture = path;
+                self.world.note_hierarchy_change();
+                Ok(Value::Nil)
+            }
+            Op::SetSpriteColor => {
+                let handle = self.arg_handle(args, 0)?;
+                let rgb = self.arg_vec3(args, 1)?;
+                let h = self.object(handle)?;
+                let Some(sprite) = self.world.get_mut::<SpriteRenderer>(h) else {
+                    return Err("SetSpriteColor: object has no SpriteRenderer".to_owned());
+                };
+                sprite.color = [rgb.x, rgb.y, rgb.z, 1.0];
+                self.world.note_hierarchy_change();
+                Ok(Value::Nil)
+            }
+            Op::SetSpriteSize => {
+                let handle = self.arg_handle(args, 0)?;
+                let w = args.get(1).and_then(Value::as_f64).unwrap_or(1.0) as f32;
+                let hgt = args.get(2).and_then(Value::as_f64).unwrap_or(1.0) as f32;
+                let h = self.object(handle)?;
+                let Some(sprite) = self.world.get_mut::<SpriteRenderer>(h) else {
+                    return Err("SetSpriteSize: object has no SpriteRenderer".to_owned());
+                };
+                sprite.size = fabr_math::Vec2::new(w.max(0.0), hgt.max(0.0));
+                self.world.note_hierarchy_change();
+                Ok(Value::Nil)
             }
             Op::AudioStop => {
                 let handle = self.arg_handle(args, 0)?;

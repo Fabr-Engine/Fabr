@@ -156,6 +156,48 @@ fn copy_into(source_root: &Path, out_dir: &Path, relative: &str) -> Result<u64, 
     Ok(bytes.len() as u64)
 }
 
+/// Copies every file under `source_root/<tree>` into `out_dir`, skipping files already cooked.
+fn copy_tree(
+    source_root: &Path,
+    out_dir: &Path,
+    tree: &str,
+    files: &mut Vec<CookedFile>,
+) -> Result<(), String> {
+    let dir = source_root.join(tree);
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let mut stack = vec![dir];
+    let mut rels = Vec::new();
+    while let Some(current) = stack.pop() {
+        for entry in std::fs::read_dir(&current)
+            .map_err(|e| format!("read {}: {e}", current.display()))?
+            .flatten()
+        {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.is_file() {
+                let rel = path
+                    .strip_prefix(source_root)
+                    .map_err(|e| format!("strip prefix {}: {e}", path.display()))?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                rels.push(rel);
+            }
+        }
+    }
+    rels.sort();
+    for rel in rels {
+        if files.iter().any(|f| f.path == rel) {
+            continue;
+        }
+        let bytes = copy_into(source_root, out_dir, &rel)?;
+        files.push(CookedFile { path: rel, bytes });
+    }
+    Ok(())
+}
+
 /// Cooks `scene_path` (resolved against `source_root`) into `out_dir`: the scene, every
 /// referenced asset/script with its relative path, and `game.fabr`.
 pub fn cook(source_root: &Path, scene_path: &Path, out_dir: &Path) -> Result<CookReport, String> {
@@ -192,21 +234,10 @@ pub fn cook(source_root: &Path, scene_path: &Path, out_dir: &Path) -> Result<Coo
             bytes,
         });
     }
-    // Prefabs are loaded by path from scripts, so the whole prefabs/ directory is cooked.
-    let prefab_dir = source_root.join("prefabs");
-    if prefab_dir.is_dir() {
-        for entry in std::fs::read_dir(&prefab_dir)
-            .map_err(|e| format!("read {}: {e}", prefab_dir.display()))?
-            .flatten()
-        {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            let rel = format!("prefabs/{name}");
-            if entry.path().is_file() {
-                let bytes = copy_into(source_root, out_dir, &rel)?;
-                files.push(CookedFile { path: rel, bytes });
-            }
-        }
+    // Prefabs and assets can be loaded by path from scripts, so the whole prefabs/ and
+    // assets/ trees are cooked (the scene's own references are already included above).
+    for tree in ["prefabs", "assets"] {
+        copy_tree(source_root, out_dir, tree, &mut files)?;
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
 
@@ -446,11 +477,16 @@ mod tests {
             b"(name:\"Crate\",objects:[])",
         )
         .unwrap();
+        let texture_dir = root.join("assets/textures");
+        std::fs::create_dir_all(&texture_dir).unwrap();
+        std::fs::write(texture_dir.join("unused.png"), b"png").unwrap();
         let out = temp_root("cook-prefab-out");
         let report = cook(&root, &scene_path, &out).unwrap();
         let paths: Vec<&str> = report.files.iter().map(|f| f.path.as_str()).collect();
         assert!(paths.contains(&"prefabs/crate.prefab"), "{paths:?}");
+        assert!(paths.contains(&"assets/textures/unused.png"), "{paths:?}");
         assert!(out.join("prefabs/crate.prefab").is_file());
+        assert!(out.join("assets/textures/unused.png").is_file());
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&out);
     }

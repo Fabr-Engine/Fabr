@@ -121,8 +121,8 @@ the Notes column.
 | PNG texture import | done | |
 | WAV audio import | done | PCM16. |
 | PBR and unlit materials | done | `Material`: base colour, metallic, roughness, texture, `ShaderKind::{Pbr, Unlit}`. |
-| Script access to renderer/material | missing | Renderer state is edited in the editor/scene document only. |
-| `Resources.Load` / runtime path loading of new files | partial | Assets referenced by the scene/prefab are cooked and loaded; `Resources.Load` for arbitrary unbundled paths is missing. |
+| Script access to renderer/material | done | `MeshRenderer` (mesh, color, metallic, roughness, texture, shader) and `SpriteRenderer` (texture, color, size) in Lua/C#/Rust; edits rebuild the player render list and sync GPU materials. Docs: `docs/sdk/assets.md`. |
+| `Resources.Load` / runtime path loading of new files | partial | Cook copies `assets/` and `prefabs/`; the player loads models/textures on first use from any cooked path. No `Resources.Load` API for unbundled files. |
 | `Mesh` / `Texture2D` / `Material` script classes | missing | Components are addressed through ops instead of asset objects. |
 | Shader authoring / custom shaders | missing | Fixed built-in shaders. |
 | Fonts | partial | Fonts are editor UI only; no `Text` component. |

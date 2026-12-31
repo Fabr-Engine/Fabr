@@ -50,8 +50,6 @@ struct AssetCache {
     model_keys: HashMap<String, Option<u64>>,
     texture_keys: HashMap<String, Option<u64>>,
     materials: HashMap<(Material, Option<String>), u64>,
-    object_materials: HashMap<u64, u64>,
-    sprite_materials: HashMap<u64, u64>,
 }
 
 struct Player {
@@ -279,10 +277,7 @@ impl Player {
         }
 
         let mut pending: Vec<(u64, Material, Option<u64>)> = Vec::new();
-        for (handle, component) in &meshes {
-            if self.assets.object_materials.contains_key(handle) {
-                continue;
-            }
+        for (_, component) in &meshes {
             let material = &component.material;
             let texture_path = material.texture.clone().filter(|p| !p.is_empty());
             if let Some(path) = &texture_path
@@ -292,8 +287,6 @@ impl Player {
             }
             let state = (material.clone(), texture_path.clone());
             if self.assets.materials.contains_key(&state) {
-                let key = self.assets.materials[&state];
-                self.assets.object_materials.insert(*handle, key);
                 continue;
             }
             let texture_key = texture_path
@@ -302,13 +295,9 @@ impl Player {
             let key = self.assets.next_material_key;
             self.assets.next_material_key += 1;
             self.assets.materials.insert(state, key);
-            self.assets.object_materials.insert(*handle, key);
             pending.push((key, material.clone(), texture_key));
         }
-        for (handle, sprite) in &sprites {
-            if self.assets.sprite_materials.contains_key(handle) {
-                continue;
-            }
+        for (_, sprite) in &sprites {
             let texture_path = if sprite.texture.trim().is_empty() {
                 None
             } else {
@@ -327,8 +316,7 @@ impl Player {
                 texture: texture_path.clone(),
             };
             let state = (material.clone(), texture_path);
-            if let Some(&key) = self.assets.materials.get(&state) {
-                self.assets.sprite_materials.insert(*handle, key);
+            if self.assets.materials.contains_key(&state) {
                 continue;
             }
             let texture_key = material
@@ -338,7 +326,6 @@ impl Player {
             let key = self.assets.next_material_key;
             self.assets.next_material_key += 1;
             self.assets.materials.insert(state, key);
-            self.assets.sprite_materials.insert(*handle, key);
             pending.push((key, material, texture_key));
         }
         if !pending.is_empty() {
@@ -362,10 +349,11 @@ impl Player {
                     _ => continue,
                 },
             };
+            let texture_path = component.material.texture.clone().filter(|p| !p.is_empty());
             let material = self
                 .assets
-                .object_materials
-                .get(handle)
+                .materials
+                .get(&(component.material.clone(), texture_path))
                 .copied()
                 .unwrap_or(MATERIAL_DEFAULT);
             list.push(RenderEntry {
@@ -376,10 +364,21 @@ impl Player {
             });
         }
         for (handle, sprite) in &sprites {
+            let sprite_material = Material {
+                shader: ShaderKind::Sprite,
+                base_color: sprite.color,
+                metallic: 0.0,
+                roughness: 1.0,
+                texture: if sprite.texture.trim().is_empty() {
+                    None
+                } else {
+                    Some(sprite.texture.clone())
+                },
+            };
             let material = self
                 .assets
-                .sprite_materials
-                .get(handle)
+                .materials
+                .get(&(sprite_material.clone(), sprite_material.texture.clone()))
                 .copied()
                 .unwrap_or(MATERIAL_DEFAULT);
             list.push(RenderEntry {
