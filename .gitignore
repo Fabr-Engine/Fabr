@@ -6,3 +6,6 @@
 *.swp
 fabr.layout.ron
 build/
+
+.godot/
+tools/bench_godot/.godot/

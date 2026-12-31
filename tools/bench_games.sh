@@ -25,10 +25,23 @@ PKG="$OUT/fabr-$GRID"
 if command -v "$GODOT_BIN" >/dev/null 2>&1; then
   echo "== Godot (Forward+ / Vulkan) =="
   GPROJ="$ROOT/tools/bench_godot"
+  GOUT="$OUT/godot-$GRID/FabrBench.x86_64"
   LOG="$OUT/godot-$GRID.log"
-  ( cd "$GPROJ" && env -u WAYLAND_DISPLAY -u DISPLAY BENCH_GRID="$GRID" \
-      xvfb-run -a -s '-screen 0 1440x900x24' "$GODOT_BIN" --path . --rendering-driver vulkan \
-      > "$LOG" 2>&1 ) &
+  mkdir -p "$(dirname "$GOUT")"
+  # Prefer an exported Linux player when export templates are installed; fall back to the editor.
+  "$GODOT_BIN" --headless --path "$GPROJ" --import >/dev/null 2>&1 || true
+  "$GODOT_BIN" --headless --path "$GPROJ" --export-release "Linux" "$GOUT" >/dev/null 2>&1 || true
+  if [ -x "$GOUT" ]; then
+    echo "godot build: exported player $(stat -c%s "$GOUT") bytes"
+    ( cd "$(dirname "$GOUT")" && env -u WAYLAND_DISPLAY -u DISPLAY BENCH_GRID="$GRID" \
+        xvfb-run -a -s '-screen 0 1440x900x24' ./FabrBench.x86_64 --rendering-driver vulkan \
+        > "$LOG" 2>&1 ) &
+  else
+    echo "godot build: no export templates, running editor binary"
+    ( cd "$GPROJ" && env -u WAYLAND_DISPLAY -u DISPLAY BENCH_GRID="$GRID" \
+        xvfb-run -a -s '-screen 0 1440x900x24' "$GODOT_BIN" --path . --rendering-driver vulkan \
+        > "$LOG" 2>&1 ) &
+  fi
   XPID=$!
   MAX=0
   while kill -0 "$XPID" 2>/dev/null; do
