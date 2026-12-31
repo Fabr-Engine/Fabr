@@ -39,6 +39,7 @@ type CsDestroyFn = extern "C" fn(i64);
 
 type HostfxrInitFn = unsafe extern "C" fn(*const i8, *const c_void, *mut *mut c_void) -> i32;
 type HostfxrGetDelegateFn = unsafe extern "C" fn(*mut c_void, i32, *mut *mut c_void) -> i32;
+type HostfxrCloseFn = unsafe extern "C" fn(*mut c_void) -> i32;
 type LoadAssemblyFn = unsafe extern "C" fn(
     *const i8,
     *const i8,
@@ -185,7 +186,6 @@ impl Dotnet {
 struct HostRuntime {
     load_fn: LoadAssemblyFn,
     _lib: Library,
-    _ctx: *mut c_void,
 }
 
 // SAFETY: hostfxr's load_assembly_and_get_function_pointer is documented as callable from any
@@ -207,11 +207,17 @@ fn host_runtime(config: &Path) -> Result<&'static HostRuntime, String> {
                 let get_delegate = *hostfxr
                     .get::<HostfxrGetDelegateFn>(b"hostfxr_get_runtime_delegate\0")
                     .map_err(|e| format!("hostfxr delegate symbol: {e}"))?;
+                let close = *hostfxr
+                    .get::<HostfxrCloseFn>(b"hostfxr_close\0")
+                    .map_err(|e| format!("hostfxr close symbol: {e}"))?;
                 let config_c = CString::new(config.to_string_lossy().as_ref())
                     .map_err(|_| "runtimeconfig path contains NUL".to_owned())?;
                 let mut ctx: *mut c_void = std::ptr::null_mut();
                 let rc = init(config_c.as_ptr(), std::ptr::null(), &mut ctx);
                 if rc < 0 || ctx.is_null() {
+                    if !ctx.is_null() {
+                        close(ctx);
+                    }
                     return Err(format!("hostfxr init failed: 0x{rc:x}"));
                 }
                 let mut load_ptr: *mut c_void = std::ptr::null_mut();
@@ -220,6 +226,7 @@ fn host_runtime(config: &Path) -> Result<&'static HostRuntime, String> {
                     HDT_LOAD_ASSEMBLY_AND_GET_FUNCTION_POINTER,
                     &mut load_ptr,
                 );
+                close(ctx);
                 if rc != 0 || load_ptr.is_null() {
                     return Err(format!("hostfxr get_delegate failed: 0x{rc:x}"));
                 }
@@ -227,7 +234,6 @@ fn host_runtime(config: &Path) -> Result<&'static HostRuntime, String> {
                 Ok(HostRuntime {
                     load_fn,
                     _lib: hostfxr,
-                    _ctx: ctx,
                 })
             }
         })
