@@ -504,6 +504,12 @@ impl Scene {
         if crate::binary::is_binary(&bytes) {
             return Self::from_binary(&bytes);
         }
+        if crate::binary::is_truncated_binary(&bytes) {
+            return Err(format!(
+                "read {}: truncated binary scene header",
+                path.display()
+            ));
+        }
         let text = String::from_utf8(bytes)
             .map_err(|e| format!("read {}: not UTF-8: {e}", path.display()))?;
         Self::from_ron_str(&text)

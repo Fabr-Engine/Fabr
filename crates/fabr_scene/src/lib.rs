@@ -320,4 +320,25 @@ mod tests {
         wrong_version[8] = 99;
         assert!(Scene::from_binary(&wrong_version).is_err());
     }
+
+    #[test]
+    fn load_reports_truncated_binary_scene() {
+        let bytes = full_scene().to_binary();
+        let dir = std::env::temp_dir().join(format!("fabr-trunc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let truncated = dir.join("truncated.ember");
+        std::fs::write(&truncated, &bytes[..5]).unwrap();
+        let err = Scene::load(&truncated).unwrap_err();
+        assert!(err.contains("truncated binary scene header"), "{err}");
+        let corrupt = dir.join("corrupt.ember");
+        let mut bad_magic = bytes.clone();
+        bad_magic[7] = b'X';
+        std::fs::write(&corrupt, &bad_magic).unwrap();
+        let err = Scene::load(&corrupt).unwrap_err();
+        assert!(err.contains("truncated binary scene header"), "{err}");
+        let text = dir.join("scene.ember");
+        std::fs::write(&text, full_scene().to_ron_string().unwrap()).unwrap();
+        assert_eq!(Scene::load(&text).unwrap(), full_scene());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

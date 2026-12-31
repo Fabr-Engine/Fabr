@@ -21,6 +21,12 @@ pub fn is_binary(bytes: &[u8]) -> bool {
     bytes.starts_with(MAGIC)
 }
 
+/// True when `bytes` start with part of the binary header, e.g. a truncated or corrupted
+/// binary scene that must not be parsed as RON text.
+pub fn is_truncated_binary(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"FABR") && !is_binary(bytes)
+}
+
 struct Body {
     buf: Vec<u8>,
     strings: Vec<String>,

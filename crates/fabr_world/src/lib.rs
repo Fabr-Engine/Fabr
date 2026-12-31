@@ -111,6 +111,7 @@ impl<T: Clone + Send + Sync + 'static> Column for ColumnVec<T> {
 /// the object slab index, keyed by `TypeId`; cloning the world is a snapshot.
 pub struct World {
     objects: Slab<WorldObject>,
+    children: HashMap<Handle<WorldObject>, Vec<Handle<WorldObject>>>,
     columns: HashMap<TypeId, Box<dyn Column>>,
     revision: u64,
     transform_revision: u64,
@@ -120,6 +121,7 @@ impl Clone for World {
     fn clone(&self) -> Self {
         Self {
             objects: self.objects.clone(),
+            children: self.children.clone(),
             columns: self
                 .columns
                 .iter()
@@ -141,6 +143,7 @@ impl World {
     pub fn new() -> Self {
         let mut world = Self {
             objects: Slab::new(),
+            children: HashMap::new(),
             columns: HashMap::new(),
             revision: 0,
             transform_revision: 0,
@@ -227,6 +230,9 @@ impl World {
             layer: 0,
             dont_destroy: false,
         });
+        if let Some(parent) = parent {
+            self.children.entry(parent).or_default().push(handle);
+        }
         let index = handle.index() as usize;
         for col in self.columns.values_mut() {
             col.ensure_row(index);
@@ -241,17 +247,18 @@ impl World {
 
     /// Destroys the object and its children, like Unity's `Object.Destroy` on a hierarchy.
     pub fn destroy(&mut self, handle: Handle<WorldObject>) -> bool {
-        if !self.objects.contains(handle) {
+        let Some(parent) = self.objects.get(handle).map(|o| o.parent) else {
             return false;
-        }
-        let children: Vec<Handle<WorldObject>> = self
-            .objects
-            .iter()
-            .filter(|(_, o)| o.parent == Some(handle))
-            .map(|(h, _)| h)
-            .collect();
+        };
+        let children = self.children.remove(&handle).unwrap_or_default();
         for child in children {
             self.destroy(child);
+        }
+        if let Some(parent) = parent
+            && let Some(siblings) = self.children.get_mut(&parent)
+            && let Some(pos) = siblings.iter().position(|h| *h == handle)
+        {
+            siblings.swap_remove(pos);
         }
         let index = handle.index() as usize;
         for col in self.columns.values_mut() {
@@ -645,11 +652,8 @@ impl World {
         let mut out = vec![handle];
         let mut i = 0;
         while i < out.len() {
-            let parent = out[i];
-            for (child, obj) in self.objects.iter() {
-                if obj.parent == Some(parent) && !out.contains(&child) {
-                    out.push(child);
-                }
+            if let Some(children) = self.children.get(&out[i]) {
+                out.extend(children.iter().copied());
             }
             i += 1;
         }
@@ -854,8 +858,18 @@ impl World {
         }
         let keep_pos = self.world_position(handle);
         let keep_rot = self.world_rotation(handle);
+        let old_parent = self.objects.get(handle).and_then(|o| o.parent);
         if let Some(obj) = self.objects.get_mut(handle) {
             obj.parent = parent;
+        }
+        if let Some(old) = old_parent
+            && let Some(siblings) = self.children.get_mut(&old)
+            && let Some(pos) = siblings.iter().position(|h| *h == handle)
+        {
+            siblings.swap_remove(pos);
+        }
+        if let Some(parent) = parent {
+            self.children.entry(parent).or_default().push(handle);
         }
         if world_position_stays {
             if let Some(pos) = keep_pos {
@@ -1003,6 +1017,23 @@ mod tests {
         let other = world.create_object("Other", None);
         assert_ne!(obj, other);
         assert!(!world.destroy(obj));
+    }
+
+    #[test]
+    fn subtree_follows_reparenting() {
+        let mut world = World::new();
+        let a = world.create_object("A", None);
+        let b = world.create_object("B", None);
+        let child = world.create_object("Child", Some(a));
+        let grandchild = world.create_object("Grandchild", Some(child));
+        assert_eq!(world.subtree(a), [a, child, grandchild]);
+        assert!(world.set_parent(child, Some(b), false));
+        assert_eq!(world.subtree(a), [a]);
+        assert_eq!(world.subtree(b), [b, child, grandchild]);
+        assert!(world.destroy(a));
+        assert!(world.object(b).is_some());
+        assert!(world.object(grandchild).is_some());
+        assert_eq!(world.subtree(b), [b, child, grandchild]);
     }
 
     #[test]

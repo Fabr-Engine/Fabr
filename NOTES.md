@@ -418,3 +418,21 @@ Suite: 129 tests pass, clippy/fmt clean.
   `update`; Transform common properties note already covered by new C# props.
 
 Suite: 140 tests pass, clippy/fmt clean.
+
+## PR-Agent (Kado) review of PR #12 — fixes
+
+- `World` maintains a children index (`children: HashMap<Handle, Vec<Handle>>`), so
+  `subtree` is O(subtree) instead of scanning all objects per node and `destroy` removes
+  children without rescanning the slab. `set_parent`, `create_object`, `destroy` and `Clone`
+  keep the index in sync. `Op::LoadScene` destroying N roots is now O(N) instead of O(N²).
+  Tests: `subtree_follows_reparenting`.
+- `Scene::load` reports `truncated binary scene header` for files that start with part of
+  `FABRSCN\0` (`binary::is_truncated_binary`) instead of falling through to UTF-8/RON.
+  Test: `load_reports_truncated_binary_scene`.
+- Rejected findings: `AddForce` fixed-dt matches Unity's accumulated ForceMode.Force
+  semantics (already documented); handles are generational so stale handles cannot alias a
+  reused slot; `RustPlugin::load` already checks `fabr_plugin_abi` before symbol lookup; Lua
+  helpers come from embedded `lua_sdk.lua` so the silent no-op path is unreachable.
+
+Suite: clippy/fmt clean, all workspace tests pass. Bench (light desktop load): 10k 0.824 ms,
+1M 15.32 ms (previous 14.6-15.3 ms range; no regression).
