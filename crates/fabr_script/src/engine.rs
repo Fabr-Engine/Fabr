@@ -117,6 +117,13 @@ impl ScriptEngine {
                 }
             }
             Some("cs") => {
+                if self
+                    .cs_plugins
+                    .get(path)
+                    .is_some_and(crate::csharp_host::CsPlugin::changed)
+                {
+                    self.reload_cs_plugin(&path.to_path_buf());
+                }
                 if !self.cs_plugins.contains_key(path) {
                     let plugin = CsPlugin::load(path)?;
                     self.cs_plugins.insert(path.to_owned(), plugin);
@@ -154,7 +161,7 @@ impl ScriptEngine {
             };
             (s.world.revision(), found)
         });
-        if revision == self.script_scan_revision {
+        if revision == self.script_scan_revision && self.failed_scripts.is_empty() {
             return;
         }
         self.script_scan_revision = revision;
@@ -311,10 +318,12 @@ impl ScriptEngine {
             .filter(|&(i, &is_active)| is_active != self.instances[i].enabled_active)
             .map(|(i, &is_active)| (i, is_active))
             .collect();
-        for (index, now_active) in transitions {
-            if !now_active {
-                self.instances[index].enabled_active = false;
-                self.call_on_disable(index);
+        for (index, _) in transitions {
+            if !self.instance_active_now(index) {
+                if self.instances[index].enabled_active {
+                    self.instances[index].enabled_active = false;
+                    self.call_on_disable(index);
+                }
                 continue;
             }
             if !self.instances[index].awake {
@@ -324,11 +333,11 @@ impl ScriptEngine {
                     continue;
                 }
             }
-            self.instances[index].enabled_active = true;
-            self.call_on_enable(index);
-            if !self.instance_active_now(index) {
+            if self.instances[index].enabled_active {
                 continue;
             }
+            self.instances[index].enabled_active = true;
+            self.call_on_enable(index);
         }
         let to_start: Vec<usize> = (0..self.instances.len())
             .filter(|&i| {

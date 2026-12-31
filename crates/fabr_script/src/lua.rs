@@ -22,6 +22,7 @@ fn mtime(path: &Path) -> Option<SystemTime> {
 }
 
 pub struct LuaBehaviour {
+    object: u64,
     path: PathBuf,
     modified: Option<SystemTime>,
     lua: Lua,
@@ -40,6 +41,7 @@ impl LuaBehaviour {
             .exec()
             .map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(Self {
+            object: handle,
             path: path.to_owned(),
             modified,
             lua,
@@ -62,7 +64,7 @@ impl LuaBehaviour {
 
     /// Unity: `OnDisable` (stops running coroutines like Unity).
     pub fn on_disable(&self) -> Result<(), String> {
-        self.stop_coroutines();
+        self.stop_coroutines()?;
         call_hook(&self.lua, "OnDisable", ()).map_err(|e| format!("{}: {e}", self.path.display()))
     }
 
@@ -73,15 +75,18 @@ impl LuaBehaviour {
 
     /// Unity: `OnDestroy` (stops running coroutines like Unity).
     pub fn on_destroy(&self) -> Result<(), String> {
-        self.stop_coroutines();
+        self.stop_coroutines()?;
         call_hook(&self.lua, "OnDestroy", ()).map_err(|e| format!("{}: {e}", self.path.display()))
     }
 
-    fn stop_coroutines(&self) {
-        let stop: mlua::Result<Option<Function>> = self.lua.globals().get("StopAllCoroutines");
-        if let Ok(Some(func)) = stop {
-            let _ = func.call::<()>(());
-        }
+    fn stop_coroutines(&self) -> Result<(), String> {
+        let stop: Function = self
+            .lua
+            .globals()
+            .get("StopAllCoroutines")
+            .map_err(lua_err)?;
+        stop.call::<()>(())
+            .map_err(|e| format!("{}: {e}", self.path.display()))
     }
 
     fn tick_coroutines(&self, runtime: &Runtime, mode: &str) -> Result<(), String> {
@@ -92,35 +97,37 @@ impl LuaBehaviour {
                 s.delta_time
             }
         });
-        let tick: Option<Function> = self
+        let tick: Function = self
             .lua
             .globals()
             .get("__fabr_tick_coroutines")
             .map_err(lua_err)?;
-        if let Some(tick) = tick {
-            tick.call::<()>((f64::from(dt), mode))
-                .map_err(|e| format!("{}: {e}", self.path.display()))?;
-        }
-        Ok(())
+        tick.call::<()>((f64::from(dt), mode))
+            .map_err(|e| format!("{}: {e}", self.path.display()))
     }
 
     fn notify_step(&self, mode: &str, id: u64) -> Result<(), String> {
-        let hook: Option<Function> = self
+        let hook: Function = self
             .lua
             .globals()
             .get("__fabr_step_begin")
             .map_err(lua_err)?;
-        if let Some(hook) = hook {
-            hook.call::<()>((mode, id as f64))
-                .map_err(|e| format!("{}: {e}", self.path.display()))?;
-        }
-        Ok(())
+        hook.call::<()>((mode, id as f64))
+            .map_err(|e| format!("{}: {e}", self.path.display()))
+    }
+
+    fn alive(&self, runtime: &Runtime) -> bool {
+        let handle = fabr_core::Handle::<fabr_world::WorldObject>::from_bits(self.object);
+        runtime.with_state(|s| s.world.object(handle).is_some())
     }
 
     pub fn update(&self, runtime: &Runtime) -> Result<(), String> {
         let frame = runtime.with_state(|s| s.frame_count);
         self.notify_step("frame", frame)?;
         call_hook(&self.lua, "Update", ()).map_err(|e| format!("{}: {e}", self.path.display()))?;
+        if !self.alive(runtime) {
+            return self.stop_coroutines();
+        }
         self.tick_coroutines(runtime, "frame")
     }
 
@@ -137,6 +144,9 @@ impl LuaBehaviour {
         self.notify_step("fixed", fixed_step)?;
         call_hook(&self.lua, "FixedUpdate", ())
             .map_err(|e| format!("{}: {e}", self.path.display()))?;
+        if !self.alive(runtime) {
+            return self.stop_coroutines();
+        }
         self.tick_coroutines(runtime, "fixed")
     }
 

@@ -595,11 +595,7 @@ namespace Fabr
 
         public void SetActive(bool value) => Native.VoidBool(22, handle, value);
 
-        public bool SetScript(string path)
-        {
-            Native.VoidStr(104, handle, path);
-            return true;
-        }
+        public bool SetScript(string path) => Native.Bool2Str(104, handle, path);
 
         public static GameObject Find(string name)
         {
@@ -955,7 +951,7 @@ namespace Fabr
 
         public Vector3 InverseTransformDirection(Vector3 direction) => Native.VecPoint(109, handle, direction);
 
-        public bool IsChildOf(Transform parent) => Native.Bool2Handle(110, handle, parent == null ? 0UL : parent.handle);
+        public bool IsChildOf(Transform parent) => parent != null && Native.Bool2Handle(110, handle, parent.handle);
 
         public void DetachChildren() => Native.Void1(111, handle);
 

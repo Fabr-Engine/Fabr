@@ -198,6 +198,7 @@ fn copy_tree(
     if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
         return Ok(());
     }
+    let out_canon = std::fs::canonicalize(out_dir).ok();
     let mut stack = vec![dir];
     let mut rels = Vec::new();
     while let Some(current) = stack.pop() {
@@ -212,6 +213,11 @@ fn copy_tree(
                 continue;
             }
             if meta.is_dir() {
+                if out_canon.is_some()
+                    && std::fs::canonicalize(&path).ok().as_deref() == out_canon.as_deref()
+                {
+                    continue;
+                }
                 stack.push(path);
             } else if meta.is_file() {
                 let rel = path
@@ -320,7 +326,7 @@ pub fn cook(source_root: &Path, scene_path: &Path, out_dir: &Path) -> Result<Coo
         collect_object_runtimes(object, &mut runtime_set);
     }
     let mut packaged_scenes: Vec<PathBuf> = Vec::new();
-    collect_documents(&out_dir.join("scenes"), "ember", &mut packaged_scenes)?;
+    collect_documents(out_dir, "ember", &mut packaged_scenes)?;
     packaged_scenes.sort();
     for path in &packaged_scenes {
         let packaged = Scene::load(path)?;
@@ -330,7 +336,7 @@ pub fn cook(source_root: &Path, scene_path: &Path, out_dir: &Path) -> Result<Coo
         }
     }
     let mut packaged_prefabs: Vec<PathBuf> = Vec::new();
-    collect_documents(&out_dir.join("prefabs"), "prefab", &mut packaged_prefabs)?;
+    collect_documents(out_dir, "prefab", &mut packaged_prefabs)?;
     packaged_prefabs.sort();
     for path in &packaged_prefabs {
         let prefab = Prefab::load(path)?;
@@ -348,6 +354,11 @@ pub fn cook(source_root: &Path, scene_path: &Path, out_dir: &Path) -> Result<Coo
             path: reference,
             bytes,
         });
+    }
+    for file in &files {
+        if let Some(runtime) = Runtime::from_script_path(&file.path) {
+            runtime_set.insert(runtime);
+        }
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
 
@@ -821,6 +832,66 @@ mod tests {
         ] {
             assert!(paths.contains(&expected), "missing {expected}: {paths:?}");
         }
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn cook_skips_output_directory_inside_source() {
+        let root = temp_root("cook-nested-outdir");
+        std::fs::create_dir_all(root.join("scenes")).unwrap();
+        let mut scene = Scene::new("entry");
+        scene.create_object("Entry", None);
+        let entry_path = root.join("scenes/entry.ember");
+        scene.save(&entry_path).unwrap();
+        let out = root.join("scenes/export");
+        let report = cook(&root, &entry_path, &out).unwrap();
+        let paths: Vec<&str> = report.files.iter().map(|f| f.path.as_str()).collect();
+        assert!(
+            !paths.iter().any(|p| p.starts_with("scenes/export")),
+            "output directory must not be copied into itself: {paths:?}"
+        );
+        assert!(out.join("scenes/entry.ember").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cook_scans_assets_documents_and_packaged_scripts() {
+        let root = temp_root("cook-assets-docs");
+        let out = temp_root("cook-assets-docs-out");
+        std::fs::create_dir_all(root.join("assets/scripts")).unwrap();
+        std::fs::create_dir_all(root.join("models")).unwrap();
+        std::fs::create_dir_all(root.join("scenes")).unwrap();
+        let mut entry = Scene::new("entry");
+        entry.create_object("Entry", None);
+        let entry_path = root.join("scenes/entry.ember");
+        entry.save(&entry_path).unwrap();
+        let mut ps = Scene::new("p");
+        let pr = ps.create_object("Crate", None);
+        ps.object_mut(pr)
+            .unwrap()
+            .add_component(Component::MeshRenderer(MeshRenderer {
+                mesh: MeshSource::Asset("models/crate.glb".into()),
+                material: Material::default(),
+            }));
+        Prefab::from_scene(&ps, pr)
+            .unwrap()
+            .save(&root.join("assets/crate.prefab"))
+            .unwrap();
+        std::fs::write(root.join("models/crate.glb"), b"x").unwrap();
+        std::fs::write(root.join("assets/scripts/dynamic.lua"), b"x").unwrap();
+        let report = cook(&root, &entry_path, &out).unwrap();
+        let paths: Vec<&str> = report.files.iter().map(|f| f.path.as_str()).collect();
+        assert!(
+            paths.contains(&"models/crate.glb"),
+            "assets prefab references are cooked: {paths:?}"
+        );
+        assert!(paths.contains(&"assets/scripts/dynamic.lua"), "{paths:?}");
+        assert!(
+            report.runtimes.contains(&Runtime::Lua),
+            "packaged lua scripts need the Lua runtime: {:?}",
+            report.runtimes
+        );
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&out);
     }

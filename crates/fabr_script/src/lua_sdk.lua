@@ -628,7 +628,10 @@ transform_mt.__index = function(self, key)
   elseif key == "InverseTransformDirection" then
     return function(self, v) return vec(F.inverse_transform_direction(self._h, v.x or 0, v.y or 0, v.z or 0)) end
   elseif key == "IsChildOf" then
-    return function(self, parent) return F.is_child_of(self._h, parent._h or parent) end
+    return function(self, parent)
+      if parent == nil then return false end
+      return F.is_child_of(self._h, parent._h or parent)
+    end
   elseif key == "DetachChildren" then
     return function(self) F.detach_children(self._h) end
   end

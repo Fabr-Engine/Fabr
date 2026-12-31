@@ -441,3 +441,26 @@ Suite: clippy/fmt clean, all workspace tests pass. Bench (light desktop load): 1
   index for `DetachChildren` (no per-call whole-world scans in those ops). Tests:
   `runtime_camera_and_light_ops` covers active-toggle cache invalidation. Bench: 10k 0.811 ms,
   1M 15.41 ms.
+
+## CodeRabbit review items (1-26) triage
+
+Fixed:
+- engine lifecycle recomputes object state per transition; an object deactivated by another
+  Awake gets no Awake/OnEnable/Start (`lua_awake_deactivation_skips_other_lifecycle_hooks`).
+- failed-script cache is retried when the file's mtime changes even without a world revision
+  bump; C# plugins reload when changed before `create` (`lua_failed_script_load_is_cached_until_file_changes`,
+  `csharp_repaired_constructor_loads_after_file_change`).
+- Lua coroutines stop if the owner is destroyed during Update/FixedUpdate; helper lookup
+  errors are surfaced (`lua_destroyed_object_does_not_resume_coroutines`).
+- C# `SetScript` returns the native bool; C#/Lua `IsChildOf(null)` returns false.
+- cook skips an output directory nested inside a source tree, scans every packaged `.ember`/
+  `.prefab` (not just conventional roots), and adds Lua/Cs/Rust runtimes for packaged script
+  files (`cook_skips_output_directory_inside_source`, `cook_scans_assets_documents_and_packaged_scripts`).
+- tests: unique WAV fixture per call, audio dedup test forces a revision bump, dotnet guards
+  on all C# tests.
+- docs: float `Random.Range` upper bound can equal max after rounding.
+Already fixed earlier: material state recycling, `subtree`/`destroy` index, truncated binary
+header, cook nested scans, files=etc. Rejected: AddForce dt (Unity ForceMode.Force parity),
+stale LoadScene handles (generational handles; deferred destroy is a known divergence), ABI
+docs (already v5), duplicate binary finding.
+Bench after changes: 10k 0.829 ms, 1M 15.43 ms (clean).
