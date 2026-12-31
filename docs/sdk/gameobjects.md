@@ -68,6 +68,7 @@ quaternion value type in Lua or Rust, and C# `Quaternion` is not implemented yet
 | `rotation` / `eulerAngles` | `transform.rotation`, `.eulerAngles` | same | `rotation_euler()` / `set_rotation_euler(e)` |
 | `localRotation` / `localEulerAngles` | `transform.localRotation`, `.localEulerAngles` | same | `local_euler()` / `set_local_euler(e)` |
 | `localScale` | `transform.localScale` | `transform.localScale` | `scale()` / `set_scale(v)` |
+| `lossyScale` | `transform.lossyScale` | `transform.lossyScale` | `lossy_scale(h)` |
 | `forward` / `right` / `up` | `transform.forward` etc. | same | `forward()`, `right()`, `up()` |
 | `parent` | `transform.parent` | `transform.parent` | `ctx.parent(h)` / `ctx.set_parent(h, parent, stays)` |
 | `root` | `transform.root` | `transform.root` | `ctx.root(h)` |
@@ -78,6 +79,10 @@ quaternion value type in Lua or Rust, and C# `Quaternion` is not implemented yet
 | `Rotate(euler)` | `transform:Rotate(x, y, z)` | `transform.Rotate(v)` | `rotate(e)` |
 | `TransformPoint(p)` | `transform:TransformPoint(v)` | `transform.TransformPoint(v)` | `transform_point(p)` |
 | `InverseTransformPoint(p)` | `transform:InverseTransformPoint(v)` | same | `inverse_transform_point(p)` |
+| `TransformDirection(v)` | `transform:TransformDirection(v)` | `transform.TransformDirection(v)` | `transform_direction(h, v)` |
+| `InverseTransformDirection(v)` | `transform:InverseTransformDirection(v)` | same | `inverse_transform_direction(h, v)` |
+| `IsChildOf(parent)` | `transform:IsChildOf(parent)` | `transform.IsChildOf(parent)` | `is_child_of(h, parent)` |
+| `DetachChildren()` | `transform:DetachChildren()` | `transform.DetachChildren()` | `detach_children(h)` |
 
 Behaviour notes:
 
@@ -92,9 +97,8 @@ Behaviour notes:
 - `GameObject.Find` and transform lookups use stable generational handles, so destroyed
   objects fail lookups instead of aliasing reused slots.
 
-Divergences from Unity: there is no `lossyScale` (use `localScale`), no
-`TransformDirection` / `InverseTransformDirection`, no `RotateAround` / `LookAt`, no
-`IsChildOf` / `DetachChildren`, and no explicit `Transform` component object separate from a
-`GameObject` handle. `SetParent(..., true)` preserves world position and rotation but not
-non-uniform world scale (local scale is kept). C# `Transform.name` proxies the owning
-GameObject's name like Unity's `Component.name`.
+Divergences from Unity: there is no `RotateAround` / `LookAt`, and no explicit `Transform`
+component object separate from a `GameObject` handle. `lossyScale` is the product of local
+scales down the hierarchy (ignores rotation skew). `SetParent(..., true)` preserves world
+position and rotation but not non-uniform world scale (local scale is kept). C# `Transform.name`
+proxies the owning GameObject's name like Unity's `Component.name`.

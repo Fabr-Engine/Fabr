@@ -128,6 +128,13 @@ pub enum Op {
     SetScript = 104,
     LoadScene = 105,
     DontDestroyOnLoad = 106,
+    GetLossyScale = 107,
+    TransformDirection = 108,
+    InverseTransformDirection = 109,
+    IsChildOf = 110,
+    DetachChildren = 111,
+    SetGravity = 112,
+    GetGravity = 113,
 }
 
 impl Op {
@@ -239,6 +246,13 @@ impl Op {
             104 => Op::SetScript,
             105 => Op::LoadScene,
             106 => Op::DontDestroyOnLoad,
+            107 => Op::GetLossyScale,
+            108 => Op::TransformDirection,
+            109 => Op::InverseTransformDirection,
+            110 => Op::IsChildOf,
+            111 => Op::DetachChildren,
+            112 => Op::SetGravity,
+            113 => Op::GetGravity,
             _ => return None,
         })
     }
@@ -409,6 +423,7 @@ pub struct RuntimeState {
     pub frame_count: u64,
     pub started: Instant,
     pub input: InputState,
+    pub gravity: Vec3,
     pub last_hit: Option<fabr_physics::RaycastHit>,
     pub query_hits: Vec<fabr_physics::RaycastHit>,
     pub overlap_hits: Vec<Handle<WorldObject>>,
@@ -848,6 +863,61 @@ impl RuntimeState {
                     .ok_or_else(|| format!("GetAxisRaw: unknown axis {name}"))?;
                 Ok(Value::Num(f64::from(value)))
             }
+            Op::GetLossyScale => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let scale = self
+                    .world
+                    .world_scale(h)
+                    .ok_or_else(|| "GetLossyScale: object has no transform".to_owned())?;
+                Ok(Value::Vec3(scale.to_array()))
+            }
+            Op::TransformDirection => {
+                let handle = self.arg_handle(args, 0)?;
+                let v = self.arg_vec3(args, 1)?;
+                let h = self.object(handle)?;
+                let rot = self
+                    .world
+                    .world_rotation(h)
+                    .ok_or_else(|| "TransformDirection: object has no transform".to_owned())?;
+                Ok(Value::Vec3((rot * v).to_array()))
+            }
+            Op::InverseTransformDirection => {
+                let handle = self.arg_handle(args, 0)?;
+                let v = self.arg_vec3(args, 1)?;
+                let h = self.object(handle)?;
+                let rot = self.world.world_rotation(h).ok_or_else(|| {
+                    "InverseTransformDirection: object has no transform".to_owned()
+                })?;
+                Ok(Value::Vec3((rot.inverse() * v).to_array()))
+            }
+            Op::IsChildOf => {
+                let handle = self.arg_handle(args, 0)?;
+                let parent = self.arg_handle(args, 1)?;
+                let h = self.object(handle)?;
+                let p = self.object(parent)?;
+                Ok(Value::Bool(h == p || self.world.is_descendant_of(h, p)))
+            }
+            Op::DetachChildren => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let children: Vec<Handle<WorldObject>> = self
+                    .world
+                    .objects()
+                    .filter(|(_, o)| o.parent == Some(h))
+                    .map(|(c, _)| c)
+                    .collect();
+                for child in children {
+                    self.world.set_parent(child, None, true);
+                }
+                Ok(Value::Nil)
+            }
+            Op::SetGravity => {
+                let v = self.arg_vec3(args, 0)?;
+                self.gravity = v;
+                Ok(Value::Nil)
+            }
+            Op::GetGravity => Ok(Value::Vec3(self.gravity.to_array())),
             Op::LoadScene => {
                 let path = self.arg_str(args, 0)?;
                 let additive = self.arg_bool(args, 1, false)?;
@@ -1563,6 +1633,7 @@ impl Runtime {
                 frame_count: 0,
                 started: Instant::now(),
                 input: InputState::default(),
+                gravity: Vec3::new(0.0, -9.81, 0.0),
                 last_hit: None,
                 query_hits: Vec::new(),
                 overlap_hits: Vec::new(),

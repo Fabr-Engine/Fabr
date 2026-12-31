@@ -47,11 +47,17 @@ fixed step (see `docs/sdk/lifecycle.md`). Collisions are reported for rigidbody-
 rigidbody-vs-kinematic contacts recorded during push-out resolution; dynamic-vs-dynamic pairs
 are not resolved and produce no callbacks.
 
+## Gravity
+
+`Physics.gravity` (default `(0, -9.81, 0)`) is read/write in Lua
+(`Physics.gravity = Vector3(0, -20, 0)`), C# (`Physics.gravity = new Vector3(...)`) and Rust
+(`ctx.gravity()` / `ctx.set_gravity(v)`). Dynamic bodies with `use_gravity` integrate the
+latest value on every fixed step.
+
 ## Limitations
 
 - AABB push-out only: no friction, restitution, rotation/torque, sleeping, continuous
   collision, joints, `CharacterController`, `CapsuleCollider`, `MeshCollider` or 2D physics.
-- `Physics.gravity` is fixed at `(0, -9.81, 0)`.
 - Trigger and collision events carry only the other `GameObject`, not a contact point list.
 
 Tests: `fabr_physics` unit tests (`raycast_returns_nearest_collider`,

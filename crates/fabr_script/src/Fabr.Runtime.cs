@@ -933,6 +933,16 @@ namespace Fabr
             set => Native.SetVec(10, handle, value);
         }
 
+        public Vector3 lossyScale => Native.GetVec(107, handle);
+
+        public Vector3 TransformDirection(Vector3 direction) => Native.VecPoint(108, handle, direction);
+
+        public Vector3 InverseTransformDirection(Vector3 direction) => Native.VecPoint(109, handle, direction);
+
+        public bool IsChildOf(Transform parent) => Native.Bool2Handle(110, handle, parent == null ? 0UL : parent.handle);
+
+        public void DetachChildren() => Native.Void1(111, handle);
+
         public Vector3 forward => Native.GetVec(35, handle);
 
         public Vector3 right => Native.GetVec(36, handle);
@@ -1196,6 +1206,12 @@ namespace Fabr
                 };
             }
             return hits;
+        }
+
+        public static Vector3 gravity
+        {
+            get => Native.Vec0(113);
+            set => Native.SetVec3(112, value);
         }
 
         public static GameObject[] OverlapSphere(Vector3 center, float radius, int layerMask = ~0)
@@ -1646,6 +1662,32 @@ namespace Fabr
                 new FabrVal { kind = 2, num = a },
                 new FabrVal { kind = 2, num = b },
             });
+        }
+
+        internal static bool Bool2Handle(uint op, ulong h, ulong other)
+        {
+            FabrVal r = Invoke(op, new[] { new FabrVal { kind = 4, num = h }, new FabrVal { kind = 4, num = other } });
+            return r.kind == 1 && r.num != 0.0;
+        }
+
+        internal static void Void1(uint op, ulong h)
+        {
+            Invoke(op, new[] { new FabrVal { kind = 4, num = h } });
+        }
+
+        internal static Vector3 Vec0(uint op)
+        {
+            FabrVal r = Invoke(op, Array.Empty<FabrVal>());
+            return r.kind == 3 ? new Vector3((float)r.x, (float)r.y, (float)r.z) : new Vector3();
+        }
+
+        internal static void SetVec3(uint op, Vector3 v)
+        {
+            if (v == null)
+            {
+                v = new Vector3();
+            }
+            Invoke(op, new[] { new FabrVal { kind = 3, x = v.x, y = v.y, z = v.z } });
         }
 
         internal static bool Key(uint op, int key)

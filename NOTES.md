@@ -298,3 +298,14 @@ Real Wayland display, vsync off, MAILBOX, 200 frames (1M) / 300 frames (10k), in
 - Tests: `lua_scene_manager_load_and_additive_with_dont_destroy`. 114 tests pass, clippy/fmt clean.
 - Docs: scenes.md SceneManager section; API coverage updated (partial: no events/async/unload,
   path-based not build-index).
+
+## Coverage follow-up 9 — Transform helpers and writable Physics.gravity
+
+- Ops 107-113: GetLossyScale, TransformDirection, InverseTransformDirection, IsChildOf,
+  DetachChildren, Set/GetGravity (RuntimeState.gravity applied to PhysicsWorld each fixed step).
+- Lua `transform.lossyScale`, `TransformDirection`, `InverseTransformDirection`, `IsChildOf`,
+  `DetachChildren`, `Physics.gravity = v`; C# equivalents; Rust Context equivalents.
+- Tests: `runtime_transform_helpers_and_gravity`, `lua_and_csharp_transform_helpers`.
+  116 tests pass, clippy/fmt clean.
+- Docs: gameobjects.md Transform table/divergences, physics.md gravity section, API coverage
+  rows marked done (Transform rows now only lack RotateAround/LookAt).

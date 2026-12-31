@@ -3056,4 +3056,181 @@ function OnDestroy() Debug.Log("switcher destroy") end
         assert!(engine.errors().is_empty(), "{:?}", engine.errors());
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn runtime_transform_helpers_and_gravity() {
+        let mut world = World::new();
+        let root = world.create_object("Root", None);
+        {
+            let t = world.get_mut::<Transform>(root).unwrap();
+            t.scale = Vec3::new(2.0, 2.0, 2.0);
+            t.set_euler_degrees(Vec3::new(0.0, 90.0, 0.0));
+        }
+        let child = world.create_object("Child", Some(root));
+        let rt = Runtime::new(world);
+        let Value::Vec3(scale) = rt
+            .execute(Op::GetLossyScale, &[Value::Handle(child.bits())])
+            .unwrap()
+        else {
+            panic!("scale");
+        };
+        assert!((scale[0] - 2.0).abs() < 1e-4, "{scale:?}");
+        let Value::Vec3(dir) = rt
+            .execute(
+                Op::TransformDirection,
+                &[Value::Handle(child.bits()), Value::Vec3([0.0, 0.0, 1.0])],
+            )
+            .unwrap()
+        else {
+            panic!("dir");
+        };
+        assert!((dir[0] - 1.0).abs() < 1e-4, "{dir:?}");
+        let Value::Vec3(inv) = rt
+            .execute(
+                Op::InverseTransformDirection,
+                &[Value::Handle(child.bits()), Value::Vec3([1.0, 0.0, 0.0])],
+            )
+            .unwrap()
+        else {
+            panic!("inv");
+        };
+        assert!(inv[2] > 0.999, "{inv:?}");
+        assert_eq!(
+            rt.execute(
+                Op::IsChildOf,
+                &[Value::Handle(child.bits()), Value::Handle(root.bits())]
+            )
+            .unwrap(),
+            Value::Bool(true)
+        );
+        rt.execute(Op::SetGravity, &[Value::Vec3([0.0, -20.0, 0.0])])
+            .unwrap();
+        assert_eq!(
+            rt.execute(Op::GetGravity, &[]).unwrap(),
+            Value::Vec3([0.0, -20.0, 0.0])
+        );
+        rt.execute(Op::DetachChildren, &[Value::Handle(root.bits())])
+            .unwrap();
+        assert_eq!(
+            rt.execute(Op::GetChildCount, &[Value::Handle(root.bits())])
+                .unwrap(),
+            Value::Num(0.0)
+        );
+        assert_eq!(
+            rt.execute(
+                Op::IsChildOf,
+                &[Value::Handle(child.bits()), Value::Handle(root.bits())]
+            )
+            .unwrap(),
+            Value::Bool(false)
+        );
+    }
+
+    #[test]
+    fn lua_and_csharp_transform_helpers() {
+        let lua_path = temp_script(
+            "helpers.lua",
+            r#"
+function Start()
+  local root = GameObject.Find("Root")
+  local child = root.transform:Find("Child")
+  Debug.Log(string.format("lossy %.1f", child.transform.lossyScale.x))
+  local d = child.transform:TransformDirection(Vector3.forward)
+  Debug.Log(string.format("dir %.1f %.1f %.1f", d.x, d.y, d.z))
+  Debug.Log("childof " .. tostring(child.transform:IsChildOf(root.transform)))
+  Physics.gravity = Vector3(0, -20, 0)
+  Debug.Log(string.format("gravity %.1f", Physics.gravity.y))
+  root.transform:DetachChildren()
+  Debug.Log("after detach " .. root.transform.childCount .. " " .. tostring(child.transform:IsChildOf(root.transform)))
+end
+function Update() end
+"#,
+        );
+        let mut scene = Scene::new("h");
+        let root = scene.create_object("Root", None);
+        {
+            let t = scene.object_mut(root).unwrap().transform_mut();
+            t.scale = Vec3::new(2.0, 2.0, 2.0);
+            t.set_euler_degrees(Vec3::new(0.0, 90.0, 0.0));
+        }
+        let child = scene.create_object("Child", Some(root));
+        scene.object_mut(child).unwrap().transform_mut().scale = Vec3::new(1.0, 1.0, 1.0);
+        let runner = scene.create_object("Runner", None);
+        scene
+            .object_mut(runner)
+            .unwrap()
+            .add_component(Component::Script(ScriptComponent {
+                script: lua_path.to_string_lossy().into_owned(),
+            }));
+        let engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert!(logs.contains(&"lossy 2.0".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"dir 1.0 0.0 0.0".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"childof true".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"gravity -20.0".to_owned()), "{logs:?}");
+        assert!(
+            logs.contains(&"after detach 0 false".to_owned()),
+            "{logs:?}"
+        );
+        let _ = std::fs::remove_file(&lua_path);
+
+        let cs_path = temp_script(
+            "Helpers.cs",
+            r#"
+using System.Globalization;
+using Fabr;
+
+public class Helpers : FabrBehaviour
+{
+    public override void Start()
+    {
+        Transform root = GameObject.Find("Root").transform;
+        Transform child = root.Find("Child");
+        Debug.Log("cs lossy " + child.lossyScale.x.ToString("0.0", CultureInfo.InvariantCulture));
+        Vector3 d = child.TransformDirection(Vector3.forward);
+        Debug.Log("cs dir " + d.x.ToString("0.0", CultureInfo.InvariantCulture));
+        Debug.Log("cs childof " + child.IsChildOf(root));
+        Physics.gravity = new Vector3(0f, -15f, 0f);
+        Debug.Log("cs gravity " + Physics.gravity.y.ToString("0.0", CultureInfo.InvariantCulture));
+        root.DetachChildren();
+        Debug.Log("cs after detach " + root.childCount + " " + child.IsChildOf(root));
+    }
+
+    public override void Update() { }
+}
+"#,
+        );
+        let mut scene = Scene::new("h");
+        let root = scene.create_object("Root", None);
+        {
+            let t = scene.object_mut(root).unwrap().transform_mut();
+            t.scale = Vec3::new(2.0, 2.0, 2.0);
+            t.set_euler_degrees(Vec3::new(0.0, 90.0, 0.0));
+        }
+        let child = scene.create_object("Child", Some(root));
+        scene.object_mut(child).unwrap().transform_mut().scale = Vec3::new(1.0, 1.0, 1.0);
+        let runner = scene.create_object("Runner", None);
+        scene
+            .object_mut(runner)
+            .unwrap()
+            .add_component(Component::Script(ScriptComponent {
+                script: cs_path.to_string_lossy().into_owned(),
+            }));
+        let engine = ScriptEngine::new(&scene);
+        if engine.errors().iter().any(|e| e.contains("dotnet")) {
+            let _ = std::fs::remove_file(&cs_path);
+            return;
+        }
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let logs = engine.logs();
+        assert!(logs.contains(&"cs lossy 2.0".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"cs dir 1.0".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"cs childof True".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"cs gravity -15.0".to_owned()), "{logs:?}");
+        assert!(
+            logs.contains(&"cs after detach 0 False".to_owned()),
+            "{logs:?}"
+        );
+        let _ = std::fs::remove_file(&cs_path);
+    }
 }

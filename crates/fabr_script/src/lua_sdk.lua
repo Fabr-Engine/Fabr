@@ -545,6 +545,8 @@ transform_mt.__index = function(self, key)
     return vec(F.get_local_rotation(h))
   elseif key == "localScale" or key == "scale" then
     return vec(F.get_scale(h))
+  elseif key == "lossyScale" then
+    return vec(F.get_lossy_scale(h))
   elseif key == "name" then
     return F.get_name(h)
   elseif key == "forward" then
@@ -599,6 +601,14 @@ transform_mt.__index = function(self, key)
     return function(self, v) return vec(F.transform_point(self._h, v.x or 0, v.y or 0, v.z or 0)) end
   elseif key == "InverseTransformPoint" then
     return function(self, v) return vec(F.inverse_transform_point(self._h, v.x or 0, v.y or 0, v.z or 0)) end
+  elseif key == "TransformDirection" then
+    return function(self, v) return vec(F.transform_direction(self._h, v.x or 0, v.y or 0, v.z or 0)) end
+  elseif key == "InverseTransformDirection" then
+    return function(self, v) return vec(F.inverse_transform_direction(self._h, v.x or 0, v.y or 0, v.z or 0)) end
+  elseif key == "IsChildOf" then
+    return function(self, parent) return F.is_child_of(self._h, parent._h or parent) end
+  elseif key == "DetachChildren" then
+    return function(self) F.detach_children(self._h) end
   end
   return nil
 end
@@ -903,7 +913,21 @@ function __fabr_wrap(h)
   return wrap_gameobject(h)
 end
 
-Physics = {}
+Physics = setmetatable({}, {
+  __index = function(_, key)
+    if key == "gravity" then
+      return vec(F.get_gravity())
+    end
+    return nil
+  end,
+  __newindex = function(t, key, value)
+    if key == "gravity" then
+      F.set_gravity(value.x or 0, value.y or -9.81, value.z or 0)
+    else
+      rawset(t, key, value)
+    end
+  end,
+})
 local function wrap_hit(h, point, normal, distance)
   return { object = wrap_gameobject(h), point = point, normal = normal, distance = distance }
 end

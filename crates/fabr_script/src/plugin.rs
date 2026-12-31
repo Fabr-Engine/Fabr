@@ -489,6 +489,60 @@ impl<'a> Context<'a> {
         matches!(self.call(Op::AnyKeyDown, &[]), Ok(Value::Bool(true)))
     }
 
+    /// Unity: `Transform.lossyScale`.
+    pub fn lossy_scale(&self, handle: u64) -> Vec3 {
+        match self.call(Op::GetLossyScale, &[Value::Handle(handle)]) {
+            Ok(Value::Vec3(v)) => Vec3::from_array(v),
+            _ => Vec3::ONE,
+        }
+    }
+
+    pub fn transform_direction(&self, handle: u64, direction: Vec3) -> Vec3 {
+        match self.call(
+            Op::TransformDirection,
+            &[Value::Handle(handle), vec3(direction)],
+        ) {
+            Ok(Value::Vec3(v)) => Vec3::from_array(v),
+            _ => direction,
+        }
+    }
+
+    pub fn inverse_transform_direction(&self, handle: u64, direction: Vec3) -> Vec3 {
+        match self.call(
+            Op::InverseTransformDirection,
+            &[Value::Handle(handle), vec3(direction)],
+        ) {
+            Ok(Value::Vec3(v)) => Vec3::from_array(v),
+            _ => direction,
+        }
+    }
+
+    pub fn is_child_of(&self, handle: u64, parent: u64) -> bool {
+        matches!(
+            self.call(
+                Op::IsChildOf,
+                &[Value::Handle(handle), Value::Handle(parent)]
+            ),
+            Ok(Value::Bool(true))
+        )
+    }
+
+    pub fn detach_children(&self, handle: u64) {
+        let _ = self.call(Op::DetachChildren, &[Value::Handle(handle)]);
+    }
+
+    /// Unity: `Physics.gravity`.
+    pub fn gravity(&self) -> Vec3 {
+        match self.call(Op::GetGravity, &[]) {
+            Ok(Value::Vec3(v)) => Vec3::from_array(v),
+            _ => Vec3::new(0.0, -9.81, 0.0),
+        }
+    }
+
+    pub fn set_gravity(&self, gravity: Vec3) {
+        let _ = self.call(Op::SetGravity, &[vec3(gravity)]);
+    }
+
     /// Unity: `SceneManager.LoadScene` (replace non-persistent objects) or additive load.
     pub fn load_scene(&self, path: &str, additive: bool) -> bool {
         matches!(

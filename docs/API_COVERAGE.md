@@ -44,7 +44,7 @@ the Notes column.
 | `Transform.position` / `localPosition` | done | `position` is world space; `localPosition` is parent-relative. Docs: `docs/sdk/gameobjects.md`. |
 | `Transform.rotation` / `localRotation` | done | Euler degrees (inspector order Z-X-Y); `rotation` is world, `localRotation` parent-relative. No quaternion script type yet. |
 | `Transform.eulerAngles` / `localEulerAngles` | done | Same as `rotation` / `localRotation` (degrees). |
-| `Transform.localScale` / `scale` / `lossyScale` | partial | `localScale` (alias `scale`); `lossyScale` is not exposed separately. |
+| `Transform.localScale` / `scale` / `lossyScale` | done | `localScale` (alias `scale`), `lossyScale` (product of local scales down the hierarchy). |
 | `Transform.forward` / `right` / `up` | done | World-space unit vectors. |
 | `Transform.parent` / `SetParent` / `root` | done | `SetParent` keeps the world position/rotation by default; cycles rejected. World scale not preserved for non-uniform parents (documented). |
 | `Transform.childCount` / `GetChild` | done | |
@@ -52,8 +52,8 @@ the Notes column.
 | `Transform.Translate` / `Rotate` | done | `Translate` moves in local space; `Rotate` takes Euler degrees. |
 | `Transform.RotateAround` / `LookAt` | missing | |
 | `Transform.TransformPoint` / `InverseTransformPoint` | done | |
-| `Transform.TransformDirection` / `InverseTransformDirection` | missing | |
-| `Transform.IsChildOf` / `DetachChildren` | missing | |
+| `Transform.TransformDirection` / `InverseTransformDirection` | done | Lua/C#/Rust. |
+| `Transform.IsChildOf` / `DetachChildren` | done | Lua/C#/Rust. |
 
 ## Time
 
@@ -150,7 +150,7 @@ the Notes column.
 | `Rigidbody` (velocity, kinematic, gravity, mass) | partial | `velocity` get/set and `AddForce` in Lua/C#/Rust (immediate `force/mass*fixedDeltaTime`); kinematic/gravity/mass from scene/editor; no continuous force accumulation, torque or inertia. |
 | `BoxCollider` / `SphereCollider` | done | Static push-out, triggers. |
 | `Physics.Raycast` | partial | `Raycast`, `RaycastAll`, `OverlapSphere` with layer masks and hit info in Lua/C#/Rust; no `SphereCast`/`CapsuleCast`/`CheckSphere`, no layer persistence. Docs: `docs/sdk/physics.md`. |
-| `Physics.gravity` | partial | Fixed -9.81, not writable. |
+| `Physics.gravity` | done | Read/write in Lua/C#/Rust; applied every fixed step. |
 | `OnTriggerEnter` / `OnTriggerExit` | done | |
 | Collisions / `OnCollisionEnter` | partial | `OnCollisionEnter/Stay/Exit` callbacks exist; contact solver is AABB push-out only (no dynamic-vs-dynamic, friction, restitution, contact points). |
 | `CharacterController` | missing | |

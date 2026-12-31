@@ -448,6 +448,70 @@ fn build_lua(runtime: &Runtime) -> mlua::Result<Lua> {
     )?;
     let rt = runtime.clone();
     fabr.set(
+        "get_lossy_scale",
+        lua.create_function(move |_, h: u64| -> mlua::Result<(f64, f64, f64)> {
+            vec3_ret(&rt, Op::GetLossyScale, h)
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "transform_direction",
+        lua.create_function(
+            move |_, (h, x, y, z): (u64, f64, f64, f64)| -> mlua::Result<(f64, f64, f64)> {
+                vec3_point(&rt, Op::TransformDirection, h, x, y, z)
+            },
+        )?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "inverse_transform_direction",
+        lua.create_function(
+            move |_, (h, x, y, z): (u64, f64, f64, f64)| -> mlua::Result<(f64, f64, f64)> {
+                vec3_point(&rt, Op::InverseTransformDirection, h, x, y, z)
+            },
+        )?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "is_child_of",
+        lua.create_function(move |_, (h, p): (u64, u64)| -> mlua::Result<bool> {
+            bool_ret(&rt, Op::IsChildOf, &[Value::Handle(h), Value::Handle(p)])
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "detach_children",
+        lua.create_function(move |_, h: u64| -> mlua::Result<()> {
+            rt.execute(Op::DetachChildren, &[Value::Handle(h)])
+                .map_err(rt_err)?;
+            Ok(())
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "set_gravity",
+        lua.create_function(move |_, (x, y, z): (f64, f64, f64)| -> mlua::Result<()> {
+            rt.execute(
+                Op::SetGravity,
+                &[Value::Vec3([x as f32, y as f32, z as f32])],
+            )
+            .map_err(rt_err)?;
+            Ok(())
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "get_gravity",
+        lua.create_function(move |_, ()| -> mlua::Result<(f64, f64, f64)> {
+            match rt.execute(Op::GetGravity, &[]).map_err(rt_err)? {
+                Value::Vec3([x, y, z]) => Ok((f64::from(x), f64::from(y), f64::from(z))),
+                other => Err(rt_err(format!("get_gravity: unexpected {other:?}"))),
+            }
+        })?,
+    )?;
+
+    let rt = runtime.clone();
+    fabr.set(
         "load_scene",
         lua.create_function(
             move |_, (path, additive): (String, Option<bool>)| -> mlua::Result<bool> {

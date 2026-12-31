@@ -810,6 +810,7 @@ impl ScriptEngine {
                 s.delta_time = fixed_dt;
                 s.fixed_time += fixed_dt;
             });
+            runtime.with_state(|s| self.physics.gravity = s.gravity);
             let events = runtime.with_state(|s| self.physics.step_events(&mut s.world, fixed_dt));
             self.run_fixed_update(fixed_dt);
             self.dispatch_triggers(&events.triggers);
