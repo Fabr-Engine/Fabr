@@ -969,9 +969,13 @@ public class Lifecycle : FabrBehaviour
             Value::Bool(true)
         );
         assert_eq!(
-            rt.execute(Op::GetAxis, &[Value::Str("Vertical".into())])
+            rt.execute(Op::GetAxisRaw, &[Value::Str("Vertical".into())])
                 .unwrap(),
             Value::Num(1.0)
+        );
+        assert_eq!(
+            rt.execute(Op::GetMouseButton, &[Value::Num(0.0)]).unwrap(),
+            Value::Bool(false)
         );
         assert_eq!(rt.execute(Op::AnyKey, &[]).unwrap(), Value::Bool(true));
         rt.input_end_frame();
@@ -991,7 +995,7 @@ public class Lifecycle : FabrBehaviour
         );
         assert_eq!(rt.execute(Op::AnyKey, &[]).unwrap(), Value::Bool(false));
         assert!(
-            rt.execute(Op::GetAxis, &[Value::Str("Mouse X".into())])
+            rt.execute(Op::GetAxis, &[Value::Str("No Such Axis".into())])
                 .is_err()
         );
     }
@@ -1024,10 +1028,10 @@ end
 
 function Update()
   if Input.GetKeyDown(KeyCode.W) then
-    Debug.Log("w down " .. Input.GetAxis("Vertical"))
+    Debug.Log("w down " .. Input.GetAxisRaw("Vertical"))
   end
   if Input.GetKey(KeyCode.D) then
-    Debug.Log("d held " .. Input.GetAxis("Horizontal"))
+    Debug.Log("d held " .. Input.GetAxisRaw("Horizontal"))
   end
   Debug.Log(string.format("delta %.3f time %.3f", Time.deltaTime, Time.time))
 end
@@ -1117,7 +1121,7 @@ public class MathInput : FabrBehaviour
     {
         if (Input.GetKeyDown(KeyCode.W))
         {
-            Debug.Log("cs w down " + Input.GetAxis("Vertical"));
+            Debug.Log("cs w down " + Input.GetAxisRaw("Vertical"));
         }
         Debug.Log("cs delta " + Time.deltaTime.ToString("0.###", CultureInfo.InvariantCulture));
     }
@@ -2428,5 +2432,175 @@ public class Coroutines : FabrBehaviour
         );
         assert!(engine.errors().is_empty(), "{:?}", engine.errors());
         let _ = std::fs::remove_file(&path);
+    }
+    #[test]
+    fn runtime_smoothed_axis_and_mouse_ops() {
+        let rt = Runtime::new(World::new());
+        rt.input_press(100);
+        assert_eq!(
+            rt.execute(Op::GetAxisRaw, &[Value::Str("Horizontal".into())])
+                .unwrap(),
+            Value::Num(1.0)
+        );
+        let Value::Num(zero) = rt
+            .execute(Op::GetAxis, &[Value::Str("Horizontal".into())])
+            .unwrap()
+        else {
+            panic!();
+        };
+        assert_eq!(zero, 0.0, "GetAxis starts smoothed at 0");
+        rt.step(0.05);
+        let Value::Num(half) = rt
+            .execute(Op::GetAxis, &[Value::Str("Horizontal".into())])
+            .unwrap()
+        else {
+            panic!();
+        };
+        assert!(
+            (half - 0.5).abs() < 1e-6,
+            "smoothing reaches 0.5 after 0.05 s: {half}"
+        );
+        rt.step(0.05);
+        assert_eq!(
+            rt.execute(Op::GetAxis, &[Value::Str("Horizontal".into())])
+                .unwrap(),
+            Value::Num(1.0)
+        );
+        rt.input_release(100);
+        rt.step(0.05);
+        let Value::Num(back) = rt
+            .execute(Op::GetAxis, &[Value::Str("Horizontal".into())])
+            .unwrap()
+        else {
+            panic!();
+        };
+        assert!((back - 0.5).abs() < 1e-6, "returns toward 0: {back}");
+
+        // Mouse: buttons, position and per-frame deltas.
+        rt.input_mouse_position(10.0, 20.0);
+        rt.input_mouse_position(15.0, 18.0);
+        assert_eq!(
+            rt.execute(Op::GetMousePosition, &[]).unwrap(),
+            Value::Vec3([15.0, 18.0, 0.0])
+        );
+        let Value::Num(dx) = rt
+            .execute(Op::GetAxis, &[Value::Str("Mouse X".into())])
+            .unwrap()
+        else {
+            panic!();
+        };
+        assert!((dx - 5.0).abs() < 1e-6, "mouse delta x: {dx}");
+        let Value::Num(dy) = rt
+            .execute(Op::GetAxisRaw, &[Value::Str("Mouse Y".into())])
+            .unwrap()
+        else {
+            panic!();
+        };
+        assert!((dy + 2.0).abs() < 1e-6, "mouse delta y: {dy}");
+        rt.input_mouse_press(1);
+        assert_eq!(
+            rt.execute(Op::GetMouseButton, &[Value::Num(1.0)]).unwrap(),
+            Value::Bool(true)
+        );
+        assert_eq!(
+            rt.execute(Op::GetMouseButtonDown, &[Value::Num(1.0)])
+                .unwrap(),
+            Value::Bool(true)
+        );
+        rt.input_end_frame();
+        assert_eq!(
+            rt.execute(Op::GetMouseButtonDown, &[Value::Num(1.0)])
+                .unwrap(),
+            Value::Bool(false)
+        );
+        assert_eq!(
+            rt.execute(Op::GetAxis, &[Value::Str("Mouse X".into())])
+                .unwrap(),
+            Value::Num(0.0)
+        );
+        rt.input_mouse_release(1);
+        assert_eq!(
+            rt.execute(Op::GetMouseButtonUp, &[Value::Num(1.0)])
+                .unwrap(),
+            Value::Bool(true)
+        );
+        assert!(
+            rt.execute(Op::GetMouseButton, &[Value::Num(3.0)]).is_err(),
+            "only buttons 0..2 exist"
+        );
+    }
+
+    #[test]
+    fn lua_and_csharp_mouse_input() {
+        let lua_path = temp_script(
+            "mouse.lua",
+            r#"
+function Update()
+  if Input.GetMouseButtonDown(0) then
+    Debug.Log(string.format("lua click %.0f,%.0f", Input.mousePosition.x, Input.mousePosition.y))
+  end
+  local md = Input.GetAxis("Mouse X")
+  if md ~= 0 then
+    Debug.Log("lua mouse x " .. md)
+  end
+end
+"#,
+        );
+        let scene = scripted_scene(&lua_path);
+        let mut engine = ScriptEngine::new(&scene);
+        engine.runtime().input_mouse_position(100.0, 50.0);
+        engine.runtime().input_mouse_position(120.0, 50.0);
+        engine.runtime().input_mouse_press(0);
+        engine.update(0.02);
+        let logs = engine.logs();
+        assert!(logs.contains(&"lua click 120,50".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"lua mouse x 20.0".to_owned()), "{logs:?}");
+        engine.update(0.02);
+        assert_eq!(
+            engine
+                .logs()
+                .iter()
+                .filter(|l| *l == "lua mouse x 20.0")
+                .count(),
+            1,
+            "mouse delta clears after the frame"
+        );
+        let _ = std::fs::remove_file(&lua_path);
+
+        let cs_path = temp_script(
+            "Mouse.cs",
+            r#"
+using Fabr;
+
+public class Mouse : FabrBehaviour
+{
+    public override void Update()
+    {
+        if (Input.GetMouseButtonDown(1))
+        {
+            Debug.Log("cs right click " + Input.mousePosition.x);
+        }
+        if (Input.GetMouseButton(0))
+        {
+            Debug.Log("cs left held");
+        }
+    }
+}
+"#,
+        );
+        let scene = scripted_scene(&cs_path);
+        let mut engine = ScriptEngine::new(&scene);
+        if engine.errors().iter().any(|e| e.contains("dotnet")) {
+            let _ = std::fs::remove_file(&cs_path);
+            return;
+        }
+        engine.runtime().input_mouse_position(42.0, 10.0);
+        engine.runtime().input_mouse_press(0);
+        engine.runtime().input_mouse_press(1);
+        engine.update(0.02);
+        let logs = engine.logs();
+        assert!(logs.contains(&"cs right click 42".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"cs left held".to_owned()), "{logs:?}");
+        let _ = std::fs::remove_file(&cs_path);
     }
 }

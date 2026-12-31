@@ -72,9 +72,9 @@ the Notes column.
 | Area | Status | Notes |
 |---|---|---|
 | `Input.GetKey` / `GetKeyDown` / `GetKeyUp` | done | Unity `KeyCode` numeric values (letters, digits, space, arrows, modifiers, F1–F12). Player window input; editor Play mode not wired yet. |
-| `Input.GetAxis` / `GetAxisRaw` | partial | `"Horizontal"`, `"Vertical"` (arrows + WASD), raw values (no smoothing); `"Mouse X"`/`"Mouse Y"` missing. |
+| `Input.GetAxis` / `GetAxisRaw` | done | `"Horizontal"`/`"Vertical"` (arrows + WASD, `GetAxis` smoothed 10/s, `GetAxisRaw` immediate) and `"Mouse X"`/`"Mouse Y"` pixel deltas. |
 | `Input.anyKey` / `anyKeyDown` | done | |
-| `Input.GetMouseButton` / `mousePosition` | missing | |
+| `Input.GetMouseButton` / `mousePosition` | done | Left/right/middle button get/down/up and window-pixel `mousePosition` in Lua/C#/Rust; forwarded by the player on both backends. |
 | `Input.GetButton` / joystick axes | missing | |
 | Touch input | missing | |
 | New Input System (`InputAction`, …) | missing | |

@@ -660,6 +660,45 @@ fn build_lua(runtime: &Runtime) -> mlua::Result<Lua> {
     )?;
     let rt = runtime.clone();
     fabr.set(
+        "get_axis_raw",
+        lua.create_function(move |_, name: String| -> mlua::Result<f64> {
+            Ok(
+                match rt
+                    .execute(Op::GetAxisRaw, &[Value::Str(name)])
+                    .map_err(rt_err)?
+                {
+                    Value::Num(n) => n,
+                    _ => 0.0,
+                },
+            )
+        })?,
+    )?;
+    for (name, op) in [
+        ("mouse_button", Op::GetMouseButton),
+        ("mouse_button_down", Op::GetMouseButtonDown),
+        ("mouse_button_up", Op::GetMouseButtonUp),
+    ] {
+        let rt = runtime.clone();
+        fabr.set(
+            name,
+            lua.create_function(move |_, button: u32| -> mlua::Result<bool> {
+                bool_ret(&rt, op, &[Value::Num(f64::from(button))])
+            })?,
+        )?;
+    }
+    let rt = runtime.clone();
+    fabr.set(
+        "mouse_position",
+        lua.create_function(move |_, ()| -> mlua::Result<(f64, f64)> {
+            match rt.execute(Op::GetMousePosition, &[]).map_err(rt_err)? {
+                Value::Vec3([x, y, _]) => Ok((f64::from(x), f64::from(y))),
+                other => Err(rt_err(format!("mouse_position: unexpected {other:?}"))),
+            }
+        })?,
+    )?;
+
+    let rt = runtime.clone();
+    fabr.set(
         "any_key",
         lua.create_function(move |_, ()| -> mlua::Result<bool> { bool_ret(&rt, Op::AnyKey, &[]) })?,
     )?;

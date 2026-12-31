@@ -36,17 +36,24 @@ arrows 273–276, `LeftShift` = 304, `F1` = 282, `Space` = 32, `Escape` = 27, �
 | `Input.GetAxisRaw("Vertical")` | `Input.GetAxisRaw("Vertical")` | `Input.GetAxisRaw("Vertical")` | `ctx.axis("Vertical")` |
 | `Input.anyKey` | `Input.anyKey()` | `Input.anyKey` | `ctx.any_key()` |
 | `Input.anyKeyDown` | `Input.anyKeyDown()` | `Input.anyKeyDown` | `ctx.any_key_down()` |
+| `Input.GetMouseButton(b)` | `Input.GetMouseButton(b)` | `Input.GetMouseButton(b)` | `ctx.mouse_button(b)` |
+| `Input.GetMouseButtonDown/Up(b)` | `Input.GetMouseButtonDown(b)` / `Up` | same | `ctx.mouse_button_down/up(b)` |
+| `Input.mousePosition` | `Input.mousePosition` (`Vector3`) | `Input.mousePosition` | `ctx.mouse_position()` |
 
-- Built-in axes: `"Horizontal"` = D/Right − A/Left, `"Vertical"` = W/Up − S/Down; values are
-  −1, 0 or 1. Unknown axis names return an error (Lua/C# see the default value − Lua raises a
-  script error).
-- `GetKeyDown` is true for the whole frame the key was pressed and resets after `Update`;
-  `GetKeyUp` similarly after release. `GetAxis` and `GetAxisRaw` currently return the same raw
-  value (no smoothing).
+- Built-in axes: `"Horizontal"` = D/Right − A/Left, `"Vertical"` = W/Up − S/Down,
+  `"Mouse X"` / `"Mouse Y"` = pointer movement in window pixels since the last frame. Unknown
+  axis names return an error (Lua raises a script error; C#/Rust see 0).
+- `GetAxisRaw` returns the immediate value (−1/0/1 for keys, pixel delta for the mouse).
+  `GetAxis` smooths the key axes toward the raw value at rate 10/s of scaled time (≈0.1 s to
+  full speed / back to rest); mouse deltas are already per-frame and are returned unsmoothed.
+- `GetKeyDown` / `GetMouseButtonDown` are true for the whole frame the input happened and reset
+  after `Update`; `GetKeyUp` / `GetMouseButtonUp` similarly after release.
+- Mouse buttons: 0 = left, 1 = right, 2 = middle. `mousePosition` is in window pixels with
+  y measured from the top, `z = 0`. The player forwards cursor-move and mouse-button window
+  events on both backends.
 - Rust plugins use the same numeric key codes through `Context` helpers.
-- Divergences: no mouse buttons/position, no `GetButton`, no touch or gamepad layout, no new
-  Input System. The editor Play mode does not forward window keys yet; run the player for
-  keyboard input.
+- Divergences: no `GetButton`, joystick/touch layout or new Input System; the editor Play mode
+  does not forward window input yet; run the player for keyboard/mouse input.
 
 ```lua
 function Update()
@@ -123,7 +130,8 @@ accumulation or torque; kinematic bodies ignore it).
 Divergences from Unity: no `Matrix4x4`, `Bounds`, `Ray`/`RaycastHit` value types; no
 `Vector3Int`; no `Mathf.SmoothDamp`, `AddTorque` or `AddExplosionForce`.
 
-Tests: `runtime_time_and_input_ops`, `lua_script_uses_math_time_and_input`,
-`csharp_script_uses_math_time_and_input`, `runtime_max_delta_time_velocity_and_add_force`,
+Tests: `runtime_time_and_input_ops`, `runtime_smoothed_axis_and_mouse_ops`,
+`lua_script_uses_math_time_and_input`, `csharp_script_uses_math_time_and_input`,
+`lua_and_csharp_mouse_input`, `runtime_max_delta_time_velocity_and_add_force`,
 `lua_color_random_assert_and_rigidbody`, `csharp_misc_types_and_rigidbody` in
 `crates/fabr_script/src/lib.rs`.

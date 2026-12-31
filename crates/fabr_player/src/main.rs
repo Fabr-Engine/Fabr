@@ -20,7 +20,7 @@ use fabr_world::World;
 use serde::Deserialize;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, WindowEvent};
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
@@ -775,6 +775,26 @@ impl ApplicationHandler for Player {
                     }
                 }
             }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.engine
+                    .runtime()
+                    .input_mouse_position(position.x as f32, position.y as f32);
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let index = match button {
+                    MouseButton::Left => Some(0),
+                    MouseButton::Right => Some(1),
+                    MouseButton::Middle => Some(2),
+                    _ => None,
+                };
+                if let Some(index) = index {
+                    let runtime = self.engine.runtime();
+                    match state {
+                        ElementState::Pressed => runtime.input_mouse_press(index),
+                        ElementState::Released => runtime.input_mouse_release(index),
+                    }
+                }
+            }
             WindowEvent::RedrawRequested => self.draw_frame(event_loop),
             _ => {}
         }
@@ -1271,6 +1291,26 @@ impl ApplicationHandler for GlApp {
                 self.height = size.height.max(1);
                 if let Some(gl) = self.gl.as_mut() {
                     gl.resize(self.width, self.height);
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.engine
+                    .runtime()
+                    .input_mouse_position(position.x as f32, position.y as f32);
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let index = match button {
+                    MouseButton::Left => Some(0),
+                    MouseButton::Right => Some(1),
+                    MouseButton::Middle => Some(2),
+                    _ => None,
+                };
+                if let Some(index) = index {
+                    let runtime = self.engine.runtime();
+                    match state {
+                        ElementState::Pressed => runtime.input_mouse_press(index),
+                        ElementState::Released => runtime.input_mouse_release(index),
+                    }
                 }
             }
             WindowEvent::RedrawRequested => self.draw_frame(event_loop),

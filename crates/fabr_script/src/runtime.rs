@@ -109,6 +109,10 @@ pub enum Op {
     GetLightColor = 85,
     SetLightIntensity = 86,
     GetLightIntensity = 87,
+    GetMouseButton = 88,
+    GetMouseButtonDown = 89,
+    GetMouseButtonUp = 90,
+    GetMousePosition = 91,
 }
 
 impl Op {
@@ -201,6 +205,10 @@ impl Op {
             85 => Op::GetLightColor,
             86 => Op::SetLightIntensity,
             87 => Op::GetLightIntensity,
+            88 => Op::GetMouseButton,
+            89 => Op::GetMouseButtonDown,
+            90 => Op::GetMouseButtonUp,
+            91 => Op::GetMousePosition,
             _ => return None,
         })
     }
@@ -212,6 +220,13 @@ pub struct InputState {
     held: HashSet<u32>,
     down: HashSet<u32>,
     up: HashSet<u32>,
+    mouse_buttons: [bool; 3],
+    mouse_down: [bool; 3],
+    mouse_up: [bool; 3],
+    mouse_pos: [f32; 2],
+    mouse_delta: [f32; 2],
+    mouse_known: bool,
+    axis_smooth: [f32; 2],
 }
 
 impl InputState {
@@ -229,10 +244,94 @@ impl InputState {
         }
     }
 
-    /// Clears the one-frame `down` / `up` sets after the scripts ran.
+    /// Clears the one-frame `down` / `up` sets and mouse deltas after the scripts ran.
     pub fn end_frame(&mut self) {
         self.down.clear();
         self.up.clear();
+        self.mouse_down = [false; 3];
+        self.mouse_up = [false; 3];
+        self.mouse_delta = [0.0; 2];
+    }
+
+    pub fn mouse_press(&mut self, button: usize) {
+        if button < 3 && !self.mouse_buttons[button] {
+            self.mouse_buttons[button] = true;
+            self.mouse_down[button] = true;
+        }
+    }
+
+    pub fn mouse_release(&mut self, button: usize) {
+        if button < 3 && self.mouse_buttons[button] {
+            self.mouse_buttons[button] = false;
+            self.mouse_up[button] = true;
+        }
+    }
+
+    pub fn set_mouse_position(&mut self, x: f32, y: f32) {
+        if self.mouse_known {
+            self.mouse_delta[0] += x - self.mouse_pos[0];
+            self.mouse_delta[1] += y - self.mouse_pos[1];
+        }
+        self.mouse_pos = [x, y];
+        self.mouse_known = true;
+    }
+
+    pub fn mouse_button(&self, button: usize) -> bool {
+        button < 3 && self.mouse_buttons[button]
+    }
+
+    pub fn mouse_button_down(&self, button: usize) -> bool {
+        button < 3 && self.mouse_down[button]
+    }
+
+    pub fn mouse_button_up(&self, button: usize) -> bool {
+        button < 3 && self.mouse_up[button]
+    }
+
+    pub fn mouse_position(&self) -> [f32; 2] {
+        self.mouse_pos
+    }
+
+    /// Smooths the built-in key axes toward their raw value (`dt` seconds, rate 10/s).
+    pub fn smooth_axes(&mut self, dt: f32) {
+        let raw = [
+            self.raw_axis("Horizontal").unwrap_or(0.0),
+            self.raw_axis("Vertical").unwrap_or(0.0),
+        ];
+        for (smooth, target) in self.axis_smooth.iter_mut().zip(raw) {
+            let step = dt * 10.0;
+            let delta = target - *smooth;
+            if delta.abs() <= step {
+                *smooth = target;
+            } else {
+                *smooth += delta.signum() * step;
+            }
+        }
+    }
+
+    fn raw_axis(&self, name: &str) -> Option<f32> {
+        let key = |k: u32| f32::from(self.key(k));
+        match name {
+            "Horizontal" => Some(key(100) + key(275) - key(97) - key(276)),
+            "Vertical" => Some(key(119) + key(273) - key(115) - key(274)),
+            "Mouse X" => Some(self.mouse_delta[0]),
+            "Mouse Y" => Some(self.mouse_delta[1]),
+            _ => None,
+        }
+    }
+
+    /// Unity `Input.GetAxis`: smoothed for the key axes, raw for mouse deltas.
+    pub fn axis(&self, name: &str) -> Option<f32> {
+        match name {
+            "Horizontal" => Some(self.axis_smooth[0]),
+            "Vertical" => Some(self.axis_smooth[1]),
+            _ => self.raw_axis(name),
+        }
+    }
+
+    /// Unity `Input.GetAxisRaw`: unsmoothed.
+    pub fn axis_raw(&self, name: &str) -> Option<f32> {
+        self.raw_axis(name)
     }
 
     pub fn key(&self, key: u32) -> bool {
@@ -255,21 +354,15 @@ impl InputState {
         !self.down.is_empty()
     }
 
-    /// Unity default axes: `"Horizontal"` (A/D, arrows) and `"Vertical"` (W/S, arrows).
-    /// Values are raw (-1, 0, 1); `GetAxis` smoothing is not implemented.
-    pub fn axis(&self, name: &str) -> Option<f32> {
-        let key = |k: u32| f32::from(self.key(k));
-        match name {
-            "Horizontal" => Some(key(100) + key(275) - key(97) - key(276)),
-            "Vertical" => Some(key(119) + key(273) - key(115) - key(274)),
-            _ => None,
-        }
-    }
-
     pub fn clear(&mut self) {
         self.held.clear();
         self.down.clear();
         self.up.clear();
+        self.mouse_buttons = [false; 3];
+        self.mouse_down = [false; 3];
+        self.mouse_up = [false; 3];
+        self.mouse_delta = [0.0; 2];
+        self.axis_smooth = [0.0; 2];
     }
 }
 
@@ -702,13 +795,37 @@ impl RuntimeState {
                 let key = self.arg_key(args, 0)?;
                 Ok(Value::Bool(self.input.key_up(key)))
             }
-            Op::GetAxis | Op::GetAxisRaw => {
+            Op::GetAxis => {
                 let name = self.arg_str(args, 0)?;
                 let value = self
                     .input
                     .axis(&name)
                     .ok_or_else(|| format!("GetAxis: unknown axis {name}"))?;
                 Ok(Value::Num(f64::from(value)))
+            }
+            Op::GetAxisRaw => {
+                let name = self.arg_str(args, 0)?;
+                let value = self
+                    .input
+                    .axis_raw(&name)
+                    .ok_or_else(|| format!("GetAxisRaw: unknown axis {name}"))?;
+                Ok(Value::Num(f64::from(value)))
+            }
+            Op::GetMouseButton => {
+                let button = self.arg_button(args, 0)?;
+                Ok(Value::Bool(self.input.mouse_button(button)))
+            }
+            Op::GetMouseButtonDown => {
+                let button = self.arg_button(args, 0)?;
+                Ok(Value::Bool(self.input.mouse_button_down(button)))
+            }
+            Op::GetMouseButtonUp => {
+                let button = self.arg_button(args, 0)?;
+                Ok(Value::Bool(self.input.mouse_button_up(button)))
+            }
+            Op::GetMousePosition => {
+                let pos = self.input.mouse_position();
+                Ok(Value::Vec3([pos[0], pos[1], 0.0]))
             }
             Op::AnyKey => Ok(Value::Bool(self.input.any_key())),
             Op::AnyKeyDown => Ok(Value::Bool(self.input.any_key_down())),
@@ -1097,6 +1214,14 @@ impl RuntimeState {
         }
     }
 
+    fn arg_button(&self, args: &[Value], index: usize) -> Result<usize, String> {
+        let button = args.get(index).and_then(Value::as_f64).unwrap_or(0.0);
+        if !(0.0..3.0).contains(&button) {
+            return Err(format!("invalid mouse button {button} (0..2)"));
+        }
+        Ok(button as usize)
+    }
+
     fn arg_key(&self, args: &[Value], index: usize) -> Result<u32, String> {
         let code = args
             .get(index)
@@ -1251,6 +1376,8 @@ impl Runtime {
         state.delta_time = raw_dt * state.time_scale;
         state.time += state.delta_time;
         state.frame_count += 1;
+        let dt = state.delta_time;
+        state.input.smooth_axes(dt);
     }
 
     /// Applies a keyboard press to the input state (Unity `KeyCode` value).
@@ -1268,6 +1395,18 @@ impl Runtime {
 
     pub fn input_clear(&self) {
         self.state.borrow_mut().input.clear();
+    }
+
+    pub fn input_mouse_position(&self, x: f32, y: f32) {
+        self.state.borrow_mut().input.set_mouse_position(x, y);
+    }
+
+    pub fn input_mouse_press(&self, button: usize) {
+        self.state.borrow_mut().input.mouse_press(button);
+    }
+
+    pub fn input_mouse_release(&self, button: usize) {
+        self.state.borrow_mut().input.mouse_release(button);
     }
 
     pub fn raycast(

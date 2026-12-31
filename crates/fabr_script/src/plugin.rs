@@ -436,6 +436,41 @@ impl<'a> Context<'a> {
         self.num(Op::GetAxis, &[Value::Str(name.to_owned())]) as f32
     }
 
+    /// Unity: `Input.GetAxisRaw`.
+    pub fn axis_raw(&self, name: &str) -> f32 {
+        self.num(Op::GetAxisRaw, &[Value::Str(name.to_owned())]) as f32
+    }
+
+    /// Unity: `Input.GetMouseButton` (0 left, 1 right, 2 middle).
+    pub fn mouse_button(&self, button: u32) -> bool {
+        matches!(
+            self.call(Op::GetMouseButton, &[Value::Num(f64::from(button))]),
+            Ok(Value::Bool(true))
+        )
+    }
+
+    pub fn mouse_button_down(&self, button: u32) -> bool {
+        matches!(
+            self.call(Op::GetMouseButtonDown, &[Value::Num(f64::from(button))]),
+            Ok(Value::Bool(true))
+        )
+    }
+
+    pub fn mouse_button_up(&self, button: u32) -> bool {
+        matches!(
+            self.call(Op::GetMouseButtonUp, &[Value::Num(f64::from(button))]),
+            Ok(Value::Bool(true))
+        )
+    }
+
+    /// Unity: `Input.mousePosition` (x, y in window pixels, z = 0).
+    pub fn mouse_position(&self) -> Vec3 {
+        match self.call(Op::GetMousePosition, &[]) {
+            Ok(Value::Vec3(v)) => Vec3::from_array(v),
+            _ => Vec3::ZERO,
+        }
+    }
+
     /// Unity: `Input.anyKey`.
     pub fn any_key(&self) -> bool {
         matches!(self.call(Op::AnyKey, &[]), Ok(Value::Bool(true)))

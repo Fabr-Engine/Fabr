@@ -506,12 +506,23 @@ for i = 1, 12 do
   KeyCode["F" .. i] = 281 + i
 end
 
-Input = {}
+Input = setmetatable({}, {
+  __index = function(_, key)
+    if key == "mousePosition" then
+      local x, y = F.mouse_position()
+      return vec(x, y, 0)
+    end
+    return nil
+  end,
+})
 function Input.GetKey(key) return F.get_key(key) end
 function Input.GetKeyDown(key) return F.get_key_down(key) end
 function Input.GetKeyUp(key) return F.get_key_up(key) end
 function Input.GetAxis(name) return F.get_axis(name) end
-function Input.GetAxisRaw(name) return F.get_axis(name) end
+function Input.GetAxisRaw(name) return F.get_axis_raw(name) end
+function Input.GetMouseButton(button) return F.mouse_button(button or 0) end
+function Input.GetMouseButtonDown(button) return F.mouse_button_down(button or 0) end
+function Input.GetMouseButtonUp(button) return F.mouse_button_up(button or 0) end
 function Input.anyKey() return F.any_key() end
 function Input.anyKeyDown() return F.any_key_down() end
 

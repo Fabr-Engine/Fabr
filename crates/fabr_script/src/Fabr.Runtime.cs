@@ -462,6 +462,14 @@ namespace Fabr
         public static bool anyKey => Native.Void0(56);
 
         public static bool anyKeyDown => Native.Void0(57);
+
+        public static bool GetMouseButton(int button) => Native.Key(88, button);
+
+        public static bool GetMouseButtonDown(int button) => Native.Key(89, button);
+
+        public static bool GetMouseButtonUp(int button) => Native.Key(90, button);
+
+        public static Vector3 mousePosition => Native.GetVec(91, 0UL);
     }
 
     public static class Time
