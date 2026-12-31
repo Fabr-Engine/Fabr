@@ -1,0 +1,91 @@
+(
+    name: "csharp_rotator",
+    next_id: 6,
+    objects: [
+        (
+            id: 1,
+            name: "Main Camera",
+            active: true,
+            parent: None,
+            components: [
+                Transform((
+                    position: (0.0, 2.2, 5.5),
+                    rotation: (-0.18, 0.0, 0.0, 0.983),
+                    scale: (1.0, 1.0, 1.0),
+                )),
+                Camera((
+                    field_of_view: 60.0,
+                    near_clip: 0.3,
+                    far_clip: 500.0,
+                )),
+            ],
+        ),
+        (
+            id: 2,
+            name: "Directional Light",
+            active: true,
+            parent: None,
+            components: [
+                Transform((
+                    position: (0.0, 0.0, 0.0),
+                    rotation: (0.4082179, -0.23456971, 0.10938165, 0.87542605),
+                    scale: (1.0, 1.0, 1.0),
+                )),
+                Light((
+                    kind: Directional,
+                    color: (1.0, 0.97, 0.92),
+                    intensity: 1.0,
+                )),
+            ],
+        ),
+        (
+            id: 3,
+            name: "Ground",
+            active: true,
+            parent: None,
+            components: [
+                Transform((
+                    position: (0.0, -0.5, 0.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (7.0, 1.0, 7.0),
+                )),
+                MeshRenderer((
+                    mesh: Primitive(Plane),
+                    material: (
+                        shader: Pbr,
+                        base_color: (0.2, 0.22, 0.26, 1.0),
+                        metallic: 0.05,
+                        roughness: 0.9,
+                        texture: None,
+                    ),
+                )),
+            ],
+        ),
+        (
+            id: 4,
+            name: "Cube",
+            active: true,
+            parent: None,
+            components: [
+                Transform((
+                    position: (0.0, 0.5, 0.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                )),
+                MeshRenderer((
+                    mesh: Primitive(Cube),
+                    material: (
+                        shader: Pbr,
+                        base_color: (0.6, 0.6, 0.62, 1.0),
+                        metallic: 0.1,
+                        roughness: 0.5,
+                        texture: None,
+                    ),
+                )),
+                Script((
+                    script: "examples/csharp_rotator/Rotator.cs",
+                )),
+            ],
+        ),
+    ],
+)

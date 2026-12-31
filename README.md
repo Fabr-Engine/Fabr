@@ -7,6 +7,8 @@ A 3D game engine with an integrated editor. Own engine, written in Rust — no f
 - Native player export for Linux and Windows.
 - MIT OR Apache-2.0.
 
+Documentation: `docs/README.md` (Unity API coverage, SDK reference, getting started) and `examples/`.
+
 ## Build
 
 ```sh

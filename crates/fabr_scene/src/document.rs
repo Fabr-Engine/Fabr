@@ -497,9 +497,21 @@ impl Scene {
         std::fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display()))
     }
 
+    /// Loads a scene, auto-detecting the compact binary format by its `FABRSCN\0` header and
+    /// falling back to RON text.
     pub fn load(path: &Path) -> Result<Self, String> {
-        let text =
-            std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        if crate::binary::is_binary(&bytes) {
+            return Self::from_binary(&bytes);
+        }
+        if crate::binary::is_truncated_binary(&bytes) {
+            return Err(format!(
+                "read {}: truncated binary scene header",
+                path.display()
+            ));
+        }
+        let text = String::from_utf8(bytes)
+            .map_err(|e| format!("read {}: not UTF-8: {e}", path.display()))?;
         Self::from_ron_str(&text)
     }
 

@@ -1,7 +1,7 @@
 //! Fabr player: ships a cooked game package (scene + assets + scripts) on the raw Vulkan
 //! renderer, with only the script runtimes the package needs compiled in.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -20,8 +20,9 @@ use fabr_world::World;
 use serde::Deserialize;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::WindowEvent;
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 #[derive(Deserialize)]
@@ -49,8 +50,26 @@ struct AssetCache {
     model_keys: HashMap<String, Option<u64>>,
     texture_keys: HashMap<String, Option<u64>>,
     materials: HashMap<(Material, Option<String>), u64>,
-    object_materials: HashMap<u64, u64>,
-    sprite_materials: HashMap<u64, u64>,
+}
+
+impl AssetCache {
+    /// Drops material states/keys not present in `used`, calling `release` for each freed key.
+    fn retain_materials(&mut self, used: &HashSet<u64>, mut release: impl FnMut(u64)) {
+        let mut stale: Vec<u64> = Vec::new();
+        self.materials.retain(|_, key| {
+            if used.contains(key) {
+                true
+            } else {
+                stale.push(*key);
+                false
+            }
+        });
+        stale.sort_unstable();
+        stale.dedup();
+        for key in stale {
+            release(key);
+        }
+    }
 }
 
 struct Player {
@@ -278,10 +297,7 @@ impl Player {
         }
 
         let mut pending: Vec<(u64, Material, Option<u64>)> = Vec::new();
-        for (handle, component) in &meshes {
-            if self.assets.object_materials.contains_key(handle) {
-                continue;
-            }
+        for (_, component) in &meshes {
             let material = &component.material;
             let texture_path = material.texture.clone().filter(|p| !p.is_empty());
             if let Some(path) = &texture_path
@@ -291,8 +307,6 @@ impl Player {
             }
             let state = (material.clone(), texture_path.clone());
             if self.assets.materials.contains_key(&state) {
-                let key = self.assets.materials[&state];
-                self.assets.object_materials.insert(*handle, key);
                 continue;
             }
             let texture_key = texture_path
@@ -301,13 +315,9 @@ impl Player {
             let key = self.assets.next_material_key;
             self.assets.next_material_key += 1;
             self.assets.materials.insert(state, key);
-            self.assets.object_materials.insert(*handle, key);
             pending.push((key, material.clone(), texture_key));
         }
-        for (handle, sprite) in &sprites {
-            if self.assets.sprite_materials.contains_key(handle) {
-                continue;
-            }
+        for (_, sprite) in &sprites {
             let texture_path = if sprite.texture.trim().is_empty() {
                 None
             } else {
@@ -326,8 +336,7 @@ impl Player {
                 texture: texture_path.clone(),
             };
             let state = (material.clone(), texture_path);
-            if let Some(&key) = self.assets.materials.get(&state) {
-                self.assets.sprite_materials.insert(*handle, key);
+            if self.assets.materials.contains_key(&state) {
                 continue;
             }
             let texture_key = material
@@ -337,7 +346,6 @@ impl Player {
             let key = self.assets.next_material_key;
             self.assets.next_material_key += 1;
             self.assets.materials.insert(state, key);
-            self.assets.sprite_materials.insert(*handle, key);
             pending.push((key, material, texture_key));
         }
         if !pending.is_empty() {
@@ -361,10 +369,11 @@ impl Player {
                     _ => continue,
                 },
             };
+            let texture_path = component.material.texture.clone().filter(|p| !p.is_empty());
             let material = self
                 .assets
-                .object_materials
-                .get(handle)
+                .materials
+                .get(&(component.material.clone(), texture_path))
                 .copied()
                 .unwrap_or(MATERIAL_DEFAULT);
             list.push(RenderEntry {
@@ -375,10 +384,21 @@ impl Player {
             });
         }
         for (handle, sprite) in &sprites {
+            let sprite_material = Material {
+                shader: ShaderKind::Sprite,
+                base_color: sprite.color,
+                metallic: 0.0,
+                roughness: 1.0,
+                texture: if sprite.texture.trim().is_empty() {
+                    None
+                } else {
+                    Some(sprite.texture.clone())
+                },
+            };
             let material = self
                 .assets
-                .sprite_materials
-                .get(handle)
+                .materials
+                .get(&(sprite_material.clone(), sprite_material.texture.clone()))
                 .copied()
                 .unwrap_or(MATERIAL_DEFAULT);
             list.push(RenderEntry {
@@ -388,6 +408,9 @@ impl Player {
                 scale: Vec3::new(sprite.size.x, sprite.size.y, 1.0),
             });
         }
+        let used: HashSet<u64> = list.iter().map(|entry| entry.material).collect();
+        self.assets
+            .retain_materials(&used, |key| renderer.remove_material(key));
         self.render_list = list;
         self.render_list_revision = revision;
     }
@@ -764,6 +787,40 @@ impl ApplicationHandler for Player {
                     renderer.resize(size.width, size.height);
                 }
             }
+            WindowEvent::Focused(false) => {
+                self.engine.runtime().input_clear();
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let PhysicalKey::Code(code) = event.physical_key
+                    && let Some(key) = unity_keycode(code)
+                {
+                    let runtime = self.engine.runtime();
+                    match event.state {
+                        ElementState::Pressed => runtime.input_press(key),
+                        ElementState::Released => runtime.input_release(key),
+                    }
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.engine
+                    .runtime()
+                    .input_mouse_position(position.x as f32, position.y as f32);
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let index = match button {
+                    MouseButton::Left => Some(0),
+                    MouseButton::Right => Some(1),
+                    MouseButton::Middle => Some(2),
+                    _ => None,
+                };
+                if let Some(index) = index {
+                    let runtime = self.engine.runtime();
+                    match state {
+                        ElementState::Pressed => runtime.input_mouse_press(index),
+                        ElementState::Released => runtime.input_mouse_release(index),
+                    }
+                }
+            }
             WindowEvent::RedrawRequested => self.draw_frame(event_loop),
             _ => {}
         }
@@ -774,6 +831,77 @@ impl ApplicationHandler for Player {
             window.request_redraw();
         }
     }
+}
+
+/// Unity `KeyCode` value for a winit physical key.
+fn unity_keycode(code: KeyCode) -> Option<u32> {
+    Some(match code {
+        KeyCode::KeyA => 97,
+        KeyCode::KeyB => 98,
+        KeyCode::KeyC => 99,
+        KeyCode::KeyD => 100,
+        KeyCode::KeyE => 101,
+        KeyCode::KeyF => 102,
+        KeyCode::KeyG => 103,
+        KeyCode::KeyH => 104,
+        KeyCode::KeyI => 105,
+        KeyCode::KeyJ => 106,
+        KeyCode::KeyK => 107,
+        KeyCode::KeyL => 108,
+        KeyCode::KeyM => 109,
+        KeyCode::KeyN => 110,
+        KeyCode::KeyO => 111,
+        KeyCode::KeyP => 112,
+        KeyCode::KeyQ => 113,
+        KeyCode::KeyR => 114,
+        KeyCode::KeyS => 115,
+        KeyCode::KeyT => 116,
+        KeyCode::KeyU => 117,
+        KeyCode::KeyV => 118,
+        KeyCode::KeyW => 119,
+        KeyCode::KeyX => 120,
+        KeyCode::KeyY => 121,
+        KeyCode::KeyZ => 122,
+        KeyCode::Digit0 => 48,
+        KeyCode::Digit1 => 49,
+        KeyCode::Digit2 => 50,
+        KeyCode::Digit3 => 51,
+        KeyCode::Digit4 => 52,
+        KeyCode::Digit5 => 53,
+        KeyCode::Digit6 => 54,
+        KeyCode::Digit7 => 55,
+        KeyCode::Digit8 => 56,
+        KeyCode::Digit9 => 57,
+        KeyCode::Space => 32,
+        KeyCode::Enter => 13,
+        KeyCode::Escape => 27,
+        KeyCode::Tab => 9,
+        KeyCode::Backspace => 8,
+        KeyCode::Delete => 127,
+        KeyCode::ArrowUp => 273,
+        KeyCode::ArrowDown => 274,
+        KeyCode::ArrowRight => 275,
+        KeyCode::ArrowLeft => 276,
+        KeyCode::F1 => 282,
+        KeyCode::F2 => 283,
+        KeyCode::F3 => 284,
+        KeyCode::F4 => 285,
+        KeyCode::F5 => 286,
+        KeyCode::F6 => 287,
+        KeyCode::F7 => 288,
+        KeyCode::F8 => 289,
+        KeyCode::F9 => 290,
+        KeyCode::F10 => 291,
+        KeyCode::F11 => 292,
+        KeyCode::F12 => 293,
+        KeyCode::ShiftRight => 303,
+        KeyCode::ShiftLeft => 304,
+        KeyCode::ControlRight => 305,
+        KeyCode::ControlLeft => 306,
+        KeyCode::AltRight => 307,
+        KeyCode::AltLeft => 308,
+        _ => return None,
+    })
 }
 
 fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
@@ -1191,6 +1319,40 @@ impl ApplicationHandler for GlApp {
                     gl.resize(self.width, self.height);
                 }
             }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.engine
+                    .runtime()
+                    .input_mouse_position(position.x as f32, position.y as f32);
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let index = match button {
+                    MouseButton::Left => Some(0),
+                    MouseButton::Right => Some(1),
+                    MouseButton::Middle => Some(2),
+                    _ => None,
+                };
+                if let Some(index) = index {
+                    let runtime = self.engine.runtime();
+                    match state {
+                        ElementState::Pressed => runtime.input_mouse_press(index),
+                        ElementState::Released => runtime.input_mouse_release(index),
+                    }
+                }
+            }
+            WindowEvent::Focused(false) => {
+                self.engine.runtime().input_clear();
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let PhysicalKey::Code(code) = event.physical_key
+                    && let Some(key) = unity_keycode(code)
+                {
+                    let runtime = self.engine.runtime();
+                    match event.state {
+                        ElementState::Pressed => runtime.input_press(key),
+                        ElementState::Released => runtime.input_release(key),
+                    }
+                }
+            }
             WindowEvent::RedrawRequested => self.draw_frame(event_loop),
             _ => {}
         }
@@ -1200,5 +1362,31 @@ impl ApplicationHandler for GlApp {
         if let Some(window) = &self.window {
             window.request_redraw();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asset_cache_releases_unused_materials() {
+        let mut cache = AssetCache::default();
+        let default_state = (Material::default(), None);
+        let other = Material {
+            base_color: [1.0, 0.0, 0.0, 1.0],
+            ..Material::default()
+        };
+        let other_state = (other.clone(), None);
+        cache.materials.insert(default_state.clone(), 100);
+        cache.materials.insert(other_state.clone(), 101);
+        let mut used = HashSet::new();
+        used.insert(101);
+        let mut released = Vec::new();
+        cache.retain_materials(&used, |key| released.push(key));
+        assert_eq!(released, vec![100]);
+        assert_eq!(cache.materials.len(), 1);
+        assert!(cache.materials.contains_key(&other_state));
+        assert!(!cache.materials.contains_key(&default_state));
     }
 }
