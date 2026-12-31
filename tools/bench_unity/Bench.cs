@@ -1,43 +1,79 @@
+using System;
 using System.Diagnostics;
+using System.IO;
 using UnityEngine;
 
-// Unity URP counterpart of tools/bench_godot/bench.gd: same cube grid, camera and light.
-// Attach to an empty GameObject in an empty URP scene (or create via editor script); the
-// project must be licensed/activated in Unity Hub before batchmode can build it.
 public class Bench : MonoBehaviour
 {
     const int Warmup = 30;
     const int Frames = 300;
+
     double[] times = new double[Frames];
     int frame;
+    double lastMs;
     double startupMs;
     Stopwatch sw = new Stopwatch();
+    int nx, ny, nz, total;
+    public Material benchMaterial;
+
+    static string Arg(string name, string fallback)
+    {
+        string[] args = Environment.GetCommandLineArgs();
+        for (int i = 0; i + 1 < args.Length; i++)
+        {
+            if (args[i] == name) return args[i + 1];
+        }
+        return fallback;
+    }
 
     void Start()
     {
+        Application.runInBackground = true;
         QualitySettings.vSyncCount = 0;
         Application.targetFrameRate = -1;
-        var material = new Material(Shader.Find("Universal Render Pipeline/Lit"));
-        material.color = new Color(0.82f, 0.80f, 0.76f);
-        material.SetFloat("_Metallic", 0.1f);
-        material.SetFloat("_Smoothness", 0.5f);
-        const int nx = 20, ny = 20, nz = 25;
+        string grid = Arg("-benchgrid", "20x20x25");
+        string[] dims = grid.Split('x');
+        nx = int.Parse(dims[0]);
+        ny = int.Parse(dims[1]);
+        nz = int.Parse(dims[2]);
+        total = nx * ny * nz;
+
+        Material material = benchMaterial;
+        if (material == null)
+        {
+            Shader shader = Shader.Find("Universal Render Pipeline/Lit");
+            if (shader == null) shader = Shader.Find("Standard");
+            material = new Material(shader);
+            material.color = new Color(0.82f, 0.80f, 0.76f);
+            if (material.HasProperty("_Metallic")) material.SetFloat("_Metallic", 0.1f);
+            if (material.HasProperty("_Smoothness")) material.SetFloat("_Smoothness", 0.5f);
+            if (material.HasProperty("_Glossiness")) material.SetFloat("_Glossiness", 0.5f);
+        }
+        UnityEngine.Debug.Log("BENCH_SETUP material=" + material.shader.name + " grid=" + grid);
+
         for (int x = 0; x < nx; x++)
         for (int y = 0; y < ny; y++)
         for (int z = 0; z < nz; z++)
         {
             var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
             cube.GetComponent<Renderer>().sharedMaterial = material;
-            cube.transform.position = new Vector3((x - (nx - 1) * 0.5f) * 1.5f, (y - (ny - 1) * 0.5f) * 1.5f + 0.5f, (z - (nz - 1) * 0.5f) * 1.5f);
+            cube.transform.position = new Vector3(
+                (x - (nx - 1) * 0.5f) * 1.5f,
+                (y - (ny - 1) * 0.5f) * 1.5f + 0.5f,
+                (z - (nz - 1) * 0.5f) * 1.5f);
         }
-        var cam = new GameObject("Camera").AddComponent<Camera>();
+        var camGo = new GameObject("Camera");
+        var cam = camGo.AddComponent<Camera>();
         cam.fieldOfView = 60f;
         cam.farClipPlane = 400f;
-        cam.transform.position = new Vector3(30f, 24f, 38f);
-        cam.transform.LookAt(Vector3.zero);
-        var light = new GameObject("Light").AddComponent<Light>();
+        camGo.transform.position = total <= 1000 ? new Vector3(12f, 10f, 16f) : new Vector3(30f, 24f, 38f);
+        camGo.transform.LookAt(Vector3.zero);
+        var lightGo = new GameObject("Light");
+        var light = lightGo.AddComponent<Light>();
         light.type = LightType.Directional;
-        light.transform.eulerAngles = new Vector3(50f, -30f, 0f);
+        light.shadows = LightShadows.Soft;
+        lightGo.transform.eulerAngles = new Vector3(50f, -30f, 0f);
+
         sw.Start();
     }
 
@@ -46,7 +82,7 @@ public class Bench : MonoBehaviour
         double now = sw.Elapsed.TotalMilliseconds;
         if (frame == 0)
         {
-            startupMs = now;
+            startupMs = Time.realtimeSinceStartup * 1000.0;
         }
         if (frame > Warmup)
         {
@@ -56,15 +92,13 @@ public class Bench : MonoBehaviour
         frame++;
         if (frame == Warmup + Frames + 1)
         {
-            System.Array.Sort(times);
+            Array.Sort(times);
             double sum = 0;
             foreach (double t in times) sum += t;
             double avg = sum / times.Length;
-            var proc = System.Diagnostics.Process.GetCurrentProcess();
-            System.Console.WriteLine($"BENCH player=unity backend=vulkan frames={times.Length} warmup={Warmup} avg_ms={avg:F3} p50_ms={times[times.Length / 2]:F3} p95_ms={times[(int)(times.Length * 0.95)]:F3} fps={1000.0 / avg:F1} startup_ms={startupMs:F1} rss_mb={proc.WorkingSet64 / 1048576.0:F1}");
+            var proc = Process.GetCurrentProcess();
+            UnityEngine.Debug.Log("BENCH player=unity backend=" + SystemInfo.graphicsDeviceType.ToString().ToLower() + " method=urp frames=" + times.Length + " warmup=" + Warmup + " avg_ms=" + avg.ToString("F3") + " p50_ms=" + times[times.Length / 2].ToString("F3") + " p95_ms=" + times[(int)(times.Length * 0.95)].ToString("F3") + " p99_ms=" + times[(int)(times.Length * 0.99)].ToString("F3") + " min_ms=" + times[0].ToString("F3") + " max_ms=" + times[times.Length - 1].ToString("F3") + " fps=" + (1000.0 / avg).ToString("F1") + " startup_ms=" + startupMs.ToString("F1") + " rss_mb=" + (proc.WorkingSet64 / 1048576.0).ToString("F1") + " draws=" + total + " gpu=" + SystemInfo.graphicsDeviceName);
             Application.Quit();
         }
     }
-
-    double lastMs;
 }
