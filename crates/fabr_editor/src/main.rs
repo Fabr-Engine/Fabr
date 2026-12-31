@@ -62,6 +62,7 @@ enum Deferred {
 struct PlaySession {
     engine: ScriptEngine,
     paused: bool,
+    _audio: Option<fabr_audio::AudioOutput>,
 }
 
 fn play_material_key(index: u32) -> u64 {
@@ -159,6 +160,7 @@ impl App {
             Some(PlaySession {
                 engine: ScriptEngine::new(&scene),
                 paused: false,
+                _audio: None,
             })
         } else {
             None
@@ -289,14 +291,31 @@ impl App {
     fn start_play(&mut self) {
         let engine = ScriptEngine::new(&self.scene);
         let errors = engine.errors();
+        let audio = if self.shot_path.is_none() && std::env::var("FABR_AUDIO").as_deref() != Ok("0")
+        {
+            match fabr_audio::start_output(engine.audio()) {
+                Ok(output) => Some(output),
+                Err(err) => {
+                    eprintln!("audio output unavailable: {err}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let audio_note = audio
+            .as_ref()
+            .map(|o| format!(" — audio {} ({} Hz)", o.device_name, o.sample_rate))
+            .unwrap_or_default();
         self.status = if errors.is_empty() {
-            format!("Playing ({} scripts)", engine.script_count())
+            format!("Playing ({} scripts){audio_note}", engine.script_count())
         } else {
             format!("Playing with errors: {}", errors[0])
         };
         self.play = Some(PlaySession {
             engine,
             paused: false,
+            _audio: audio,
         });
     }
 
@@ -990,6 +1009,52 @@ fn header_ui(
                 .clicked()
             {
                 deferred.push(Deferred::DeleteComponent(id, ComponentKind::SphereCollider));
+            }
+        }
+        Component::AudioSource(a) => {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Clip").color(MUTED));
+                let mut text = a.clip.clone().unwrap_or_default();
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut text)
+                        .hint_text("assets/audio/tone.wav")
+                        .desired_width(f32::INFINITY),
+                );
+                if response.changed() {
+                    a.clip = if text.trim().is_empty() {
+                        None
+                    } else {
+                        Some(text)
+                    };
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Volume").color(MUTED));
+                ui.add(
+                    egui::DragValue::new(&mut a.volume)
+                        .speed(0.02)
+                        .range(0.0..=2.0),
+                );
+                ui.checkbox(&mut a.looping, RichText::new("Loop").color(TEXT));
+                ui.checkbox(
+                    &mut a.play_on_awake,
+                    RichText::new("Play On Awake").color(TEXT),
+                );
+            });
+            if ui
+                .button(RichText::new("Remove").color(MUTED).small())
+                .clicked()
+            {
+                deferred.push(Deferred::DeleteComponent(id, ComponentKind::AudioSource));
+            }
+        }
+        Component::AudioListener(_) => {
+            ui.label(RichText::new("Listens to the scene mix.").color(MUTED));
+            if ui
+                .button(RichText::new("Remove").color(MUTED).small())
+                .clicked()
+            {
+                deferred.push(Deferred::DeleteComponent(id, ComponentKind::AudioListener));
             }
         }
         Component::Script(script) => {

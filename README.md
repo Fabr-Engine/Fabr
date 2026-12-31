@@ -17,7 +17,7 @@ Requires Rust 1.96 or newer and a Vulkan or DX12 capable GPU.
 
 ## Status
 
-Milestone 5 (in progress): own physics — colliders, raycasts, Rigidbody, triggers, fixed timestep.
+Milestone 5: own physics and audio.
 
 - `fabr_physics`: AABB box/sphere colliders, ray-AABB/ray-sphere (`Physics.Raycast`),
   gravity integration for `Rigidbody`, AABB collision push-out against static/kinematic
@@ -26,7 +26,11 @@ Milestone 5 (in progress): own physics — colliders, raycasts, Rigidbody, trigg
 - scripting: `Op::Raycast`; `Physics.Raycast` in Lua/C#/Rust; `FixedUpdate`,
   `OnTriggerEnter(other)`, `OnTriggerExit(other)` hooks in all three hosts; `ScriptEngine`
   steps physics at the fixed timestep and dispatches trigger events; Rust plugin ABI v2
-- sample: `assets/scripts/phys_check.lua`
+- `fabr_audio`: WAV PCM16 decoding, software mixer (voices, volume, looping, resampling,
+  per-owner stop), cpal output stream; `AudioSource` / `AudioListener` components;
+  `AudioSource.Play()/Stop()` in Lua/C#/Rust via ops 17/18; `play_on_awake` starts voices
+  with the play session; sample `assets/audio/tone.wav`
+- sample scripts: `assets/scripts/phys_check.lua`, `assets/scripts/spin.lua/cs`
 
 Milestone 4: scripting — one shared op table with Lua, C# and Rust hosts.
 
@@ -69,6 +73,7 @@ Milestone 3: model import, materials and default shaders.
 - `crates/fabr_math` — vectors, quaternions, matrices (glam), camera helpers.
 - `crates/fabr_core` — generational handles, object slab.
 - `crates/fabr_physics` — AABB/sphere colliders, raycasts, rigidbody step, triggers.
+- `crates/fabr_audio` — WAV decode, software mixer, cpal output.
 - `crates/fabr_asset` — mesh data, primitives, glTF/PNG import, materials.
 - `crates/fabr_script` — shared script op table, Lua host, Rust plugin ABI + loader.
 - `crates/fabr_spin` — sample Rust gameplay plugin (cdylib).

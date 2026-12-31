@@ -278,6 +278,25 @@ fn build_lua(runtime: &Runtime) -> mlua::Result<Lua> {
         )?,
     )?;
 
+    let rt = runtime.clone();
+    fabr.set(
+        "audio_play",
+        lua.create_function(move |_, h: u64| -> mlua::Result<()> {
+            rt.execute(Op::AudioPlay, &[Value::Handle(h)])
+                .map_err(rt_err)?;
+            Ok(())
+        })?,
+    )?;
+    let rt = runtime.clone();
+    fabr.set(
+        "audio_stop",
+        lua.create_function(move |_, h: u64| -> mlua::Result<()> {
+            rt.execute(Op::AudioStop, &[Value::Handle(h)])
+                .map_err(rt_err)?;
+            Ok(())
+        })?,
+    )?;
+
     lua.globals().set("_fabr", fabr)?;
     lua.load(include_str!("lua_sdk.lua"))
         .set_name("fabr_sdk")

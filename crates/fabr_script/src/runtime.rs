@@ -1,11 +1,14 @@
 //! Shared script runtime: the op table every language host executes against.
 
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
+use fabr_audio::Mixer;
 use fabr_core::Handle;
 use fabr_math::{EulerRot, Quat, Vec3};
-use fabr_scene::Transform;
+use fabr_scene::{AudioSource, Transform};
 use fabr_world::{World, WorldObject};
 
 use crate::value::Value;
@@ -30,6 +33,8 @@ pub enum Op {
     DeltaTime = 14,
     Time = 15,
     Raycast = 16,
+    AudioPlay = 17,
+    AudioStop = 18,
 }
 
 impl Op {
@@ -51,6 +56,8 @@ impl Op {
             14 => Op::DeltaTime,
             15 => Op::Time,
             16 => Op::Raycast,
+            17 => Op::AudioPlay,
+            18 => Op::AudioStop,
             _ => return None,
         })
     }
@@ -61,6 +68,7 @@ pub struct RuntimeState {
     pub time: f32,
     pub delta_time: f32,
     pub logs: Vec<String>,
+    pub audio: Arc<Mutex<Mixer>>,
 }
 
 impl RuntimeState {
@@ -204,6 +212,37 @@ impl RuntimeState {
                     },
                 )
             }
+            Op::AudioPlay => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let source = self
+                    .world
+                    .get::<AudioSource>(h)
+                    .cloned()
+                    .ok_or_else(|| "AudioSource: object has no AudioSource".to_owned())?;
+                let clip_path = source
+                    .clip
+                    .clone()
+                    .filter(|p| !p.is_empty())
+                    .ok_or_else(|| "AudioSource: no clip assigned".to_owned())?;
+                let clip = fabr_audio::load_wav(Path::new(&clip_path))?;
+                let mut mixer = self
+                    .audio
+                    .lock()
+                    .map_err(|_| "audio mixer lock poisoned".to_owned())?;
+                mixer.play(Some(handle), Arc::new(clip), source.volume, source.looping);
+                Ok(Value::Nil)
+            }
+            Op::AudioStop => {
+                let handle = self.arg_handle(args, 0)?;
+                let _ = self.object(handle)?;
+                let mut mixer = self
+                    .audio
+                    .lock()
+                    .map_err(|_| "audio mixer lock poisoned".to_owned())?;
+                mixer.stop_owner(handle);
+                Ok(Value::Nil)
+            }
         }
     }
 
@@ -235,6 +274,7 @@ impl Runtime {
                 time: 0.0,
                 delta_time: 0.0,
                 logs: Vec::new(),
+                audio: Arc::new(Mutex::new(Mixer::default())),
             })),
         }
     }
@@ -270,6 +310,19 @@ impl Runtime {
             Ok(Value::Handle(bits)) => Some(Handle::from_bits(bits)),
             _ => None,
         }
+    }
+
+    pub fn audio(&self) -> Arc<Mutex<Mixer>> {
+        self.state.borrow().audio.clone()
+    }
+
+    /// Offline render of the current mixer state (for tests and capture).
+    pub fn render_audio(&self, frames: usize) -> Vec<f32> {
+        let mut out = vec![0.0f32; frames * 2];
+        if let Ok(mut mixer) = self.state.borrow().audio.lock() {
+            mixer.mix_into(&mut out, 2);
+        }
+        out
     }
 
     pub fn logs(&self) -> Vec<String> {

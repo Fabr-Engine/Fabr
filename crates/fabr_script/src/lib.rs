@@ -266,6 +266,109 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    fn write_test_wav() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("fabr-audio-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tone.wav");
+        let sr = 44100u32;
+        let frames = 4410usize;
+        let mut data = Vec::new();
+        for i in 0..frames {
+            let v = ((i as f32 / 20.0).sin() * 0.5 * 32767.0) as i16;
+            data.extend_from_slice(&v.to_le_bytes());
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&((36 + data.len()) as u32).to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&sr.to_le_bytes());
+        out.extend_from_slice(&(sr * 4).to_le_bytes());
+        out.extend_from_slice(&4u16.to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&data);
+        std::fs::write(&path, out).unwrap();
+        path
+    }
+
+    #[test]
+    fn lua_audio_source_play_stop_and_awake() {
+        use fabr_scene::AudioSource;
+        let wav = write_test_wav();
+        let clip = wav.to_string_lossy().into_owned();
+
+        let mut scene = Scene::new("audio");
+        let speaker = scene.create_object("Speaker", None);
+        {
+            let obj = scene.object_mut(speaker).unwrap();
+            obj.add_component(Component::AudioSource(AudioSource {
+                clip: Some(clip.clone()),
+                volume: 0.8,
+                looping: true,
+                play_on_awake: true,
+            }));
+        }
+        let engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        assert_eq!(engine.audio().lock().unwrap().active_voices(), 1);
+        let rendered = engine.render_audio(256);
+        let rms = (rendered.iter().map(|s| s * s).sum::<f32>() / rendered.len() as f32).sqrt();
+        assert!(rms > 0.01, "play_on_awake renders audio: rms {rms}");
+        drop(engine);
+
+        let path = temp_script(
+            "sound.lua",
+            r#"
+            function Update()
+                local src = gameObject:GetComponent("AudioSource")
+                if Time.time < 0.05 then
+                    src:Play()
+                else
+                    src:Stop()
+                end
+            end
+            "#,
+        );
+        let mut scene = Scene::new("audio_script");
+        let speaker = scene.create_object("Speaker", None);
+        {
+            let obj = scene.object_mut(speaker).unwrap();
+            obj.add_component(Component::AudioSource(AudioSource {
+                clip: Some(clip),
+                volume: 1.0,
+                looping: true,
+                play_on_awake: false,
+            }));
+            obj.add_component(Component::Script(ScriptComponent {
+                script: path.to_string_lossy().into_owned(),
+            }));
+        }
+        let mut engine = ScriptEngine::new(&scene);
+        assert_eq!(engine.audio().lock().unwrap().active_voices(), 0);
+        engine.update(0.016);
+        assert_eq!(engine.audio().lock().unwrap().active_voices(), 1);
+        let rendered = engine.render_audio(64);
+        assert!(
+            rendered.iter().any(|s| s.abs() > 0.001),
+            "script Play produces samples"
+        );
+        engine.update(0.1);
+        assert_eq!(engine.audio().lock().unwrap().active_voices(), 0);
+        let rendered = engine.render_audio(64);
+        assert!(
+            rendered.iter().all(|s| *s == 0.0),
+            "script Stop silences the voice"
+        );
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir_all(wav.parent().unwrap());
+    }
+
     #[test]
     fn lua_errors_are_reported_not_panicked() {
         let path = temp_script("broken.lua", "function Update( transform:nope() end");

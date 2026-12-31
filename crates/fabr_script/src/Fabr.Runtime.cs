@@ -56,6 +56,29 @@ namespace Fabr
         {
             return Native.Find(name, out ulong h) ? new GameObject(h) : null;
         }
+
+        public T GetComponent<T>() where T : class
+        {
+            if (typeof(T) == typeof(AudioSource))
+            {
+                return (T)(object)new AudioSource(handle);
+            }
+            return null;
+        }
+    }
+
+    public class AudioSource
+    {
+        internal ulong handle;
+
+        internal AudioSource(ulong handle)
+        {
+            this.handle = handle;
+        }
+
+        public void Play() => Native.Audio(17, handle);
+
+        public void Stop() => Native.Audio(18, handle);
     }
 
     public class Transform
@@ -294,6 +317,11 @@ namespace Fabr
             });
             handle = r.kind == 4 ? (ulong)r.num : 0UL;
             return r.kind == 4;
+        }
+
+        internal static void Audio(uint op, ulong h)
+        {
+            Invoke(op, new[] { new FabrVal { kind = 4, num = h } });
         }
 
         internal static double GetNumber(uint op)

@@ -130,6 +130,16 @@ impl<'a> Context<'a> {
         let _ = self.call(Op::Destroy, &[Value::Handle(handle)]);
     }
 
+    /// Unity: `AudioSource.Play` on the object's `AudioSource` component.
+    pub fn play_audio(&self, handle: u64) {
+        let _ = self.call(Op::AudioPlay, &[Value::Handle(handle)]);
+    }
+
+    /// Unity: `AudioSource.Stop`.
+    pub fn stop_audio(&self, handle: u64) {
+        let _ = self.call(Op::AudioStop, &[Value::Handle(handle)]);
+    }
+
     /// Unity: `Physics.Raycast(origin, direction, out hitInfo, maxDistance)`; returns the hit
     /// object handle.
     pub fn raycast(&self, origin: Vec3, direction: Vec3, max_distance: f32) -> Option<u64> {

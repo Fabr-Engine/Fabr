@@ -10,8 +10,9 @@ use fabr_world::World;
 
 use crate::csharp_host::CsPlugin;
 use crate::lua::LuaBehaviour;
-use crate::runtime::Runtime;
+use crate::runtime::{Op, Runtime};
 use crate::rust_host::RustPlugin;
+use crate::value::Value;
 
 enum Host {
     Lua(LuaBehaviour),
@@ -127,7 +128,28 @@ impl ScriptEngine {
             errors,
         };
         engine.start_all();
+        engine.auto_play_audio();
         engine
+    }
+
+    fn auto_play_audio(&mut self) {
+        let runtime = self.runtime.clone();
+        let handles: Vec<u64> = runtime.with_state(|s| {
+            s.world
+                .objects()
+                .filter_map(|(h, _)| {
+                    let source = s.world.get::<fabr_scene::AudioSource>(h)?;
+                    (source.play_on_awake
+                        && source.clip.as_deref().is_some_and(|p| !p.trim().is_empty()))
+                    .then(|| h.bits())
+                })
+                .collect()
+        });
+        for handle in handles {
+            if let Err(err) = runtime.execute(Op::AudioPlay, &[Value::Handle(handle)]) {
+                self.errors.push(format!("audio: {err}"));
+            }
+        }
     }
 
     fn start_all(&mut self) {
@@ -377,6 +399,16 @@ impl ScriptEngine {
 
     pub fn physics(&self) -> &PhysicsWorld {
         &self.physics
+    }
+
+    /// Shared mixer the script audio ops feed.
+    pub fn audio(&self) -> std::sync::Arc<std::sync::Mutex<fabr_audio::Mixer>> {
+        self.runtime.audio()
+    }
+
+    /// Offline stereo render of the mixer (tests/capture).
+    pub fn render_audio(&self, frames: usize) -> Vec<f32> {
+        self.runtime.render_audio(frames)
     }
 
     pub fn runtime(&self) -> &Runtime {

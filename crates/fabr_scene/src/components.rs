@@ -193,6 +193,31 @@ impl Default for SphereCollider {
     }
 }
 
+/// Unity: `AudioSource`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AudioSource {
+    /// WAV path relative to the project root.
+    pub clip: Option<String>,
+    pub volume: f32,
+    pub looping: bool,
+    pub play_on_awake: bool,
+}
+
+impl Default for AudioSource {
+    fn default() -> Self {
+        Self {
+            clip: None,
+            volume: 1.0,
+            looping: false,
+            play_on_awake: true,
+        }
+    }
+}
+
+/// Unity: `AudioListener` marker (normally on the camera).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AudioListener;
+
 /// Unity: `MonoBehaviour` attachment. Path selects the script host by extension:
 /// `.lua` (Lua host), `.so`/`.dylib`/`.dll` (Rust gameplay plugin), `.cs` (C# host).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

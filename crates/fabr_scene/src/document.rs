@@ -6,7 +6,8 @@ use fabr_math::Mat4;
 use serde::{Deserialize, Serialize};
 
 use crate::components::{
-    BoxCollider, Camera, Light, MeshRenderer, Rigidbody, ScriptComponent, SphereCollider, Transform,
+    AudioListener, AudioSource, BoxCollider, Camera, Light, MeshRenderer, Rigidbody,
+    ScriptComponent, SphereCollider, Transform,
 };
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -23,10 +24,12 @@ pub enum ComponentKind {
     Rigidbody,
     BoxCollider,
     SphereCollider,
+    AudioSource,
+    AudioListener,
 }
 
 impl ComponentKind {
-    pub const ADDABLE: [ComponentKind; 7] = [
+    pub const ADDABLE: [ComponentKind; 9] = [
         ComponentKind::MeshRenderer,
         ComponentKind::Camera,
         ComponentKind::Light,
@@ -34,6 +37,8 @@ impl ComponentKind {
         ComponentKind::Rigidbody,
         ComponentKind::BoxCollider,
         ComponentKind::SphereCollider,
+        ComponentKind::AudioSource,
+        ComponentKind::AudioListener,
     ];
 
     pub fn label(self) -> &'static str {
@@ -46,6 +51,8 @@ impl ComponentKind {
             ComponentKind::Rigidbody => "Rigidbody",
             ComponentKind::BoxCollider => "Box Collider",
             ComponentKind::SphereCollider => "Sphere Collider",
+            ComponentKind::AudioSource => "Audio Source",
+            ComponentKind::AudioListener => "Audio Listener",
         }
     }
 }
@@ -60,6 +67,8 @@ pub enum Component {
     Rigidbody(Rigidbody),
     BoxCollider(BoxCollider),
     SphereCollider(SphereCollider),
+    AudioSource(AudioSource),
+    AudioListener(AudioListener),
 }
 
 impl Component {
@@ -73,6 +82,8 @@ impl Component {
             Component::Rigidbody(_) => ComponentKind::Rigidbody,
             Component::BoxCollider(_) => ComponentKind::BoxCollider,
             Component::SphereCollider(_) => ComponentKind::SphereCollider,
+            Component::AudioSource(_) => ComponentKind::AudioSource,
+            Component::AudioListener(_) => ComponentKind::AudioListener,
         }
     }
 
@@ -88,6 +99,8 @@ impl Component {
             ComponentKind::Rigidbody => Component::Rigidbody(Rigidbody::default()),
             ComponentKind::BoxCollider => Component::BoxCollider(BoxCollider::default()),
             ComponentKind::SphereCollider => Component::SphereCollider(SphereCollider::default()),
+            ComponentKind::AudioSource => Component::AudioSource(AudioSource::default()),
+            ComponentKind::AudioListener => Component::AudioListener(AudioListener),
         }
     }
 }
@@ -253,6 +266,36 @@ impl FromComponent for SphereCollider {
     fn from_component_mut(component: &mut Component) -> Option<&mut Self> {
         match component {
             Component::SphereCollider(c) => Some(c),
+            _ => None,
+        }
+    }
+}
+
+impl FromComponent for AudioSource {
+    fn from_component(component: &Component) -> Option<&Self> {
+        match component {
+            Component::AudioSource(a) => Some(a),
+            _ => None,
+        }
+    }
+    fn from_component_mut(component: &mut Component) -> Option<&mut Self> {
+        match component {
+            Component::AudioSource(a) => Some(a),
+            _ => None,
+        }
+    }
+}
+
+impl FromComponent for AudioListener {
+    fn from_component(component: &Component) -> Option<&Self> {
+        match component {
+            Component::AudioListener(a) => Some(a),
+            _ => None,
+        }
+    }
+    fn from_component_mut(component: &mut Component) -> Option<&mut Self> {
+        match component {
+            Component::AudioListener(a) => Some(a),
             _ => None,
         }
     }

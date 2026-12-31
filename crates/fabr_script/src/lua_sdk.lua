@@ -40,6 +40,8 @@ transform_mt.__newindex = function(self, key, value)
   end
 end
 
+local wrap_audiosource
+
 local gameobject_mt = {}
 gameobject_mt.__index = function(self, key)
   local h = self._h
@@ -47,6 +49,13 @@ gameobject_mt.__index = function(self, key)
     return wrap_transform(h)
   elseif key == "name" then
     return F.get_name(h)
+  elseif key == "GetComponent" then
+    return function(self, name)
+      if name == "AudioSource" then
+        return wrap_audiosource(self._h)
+      end
+      return nil
+    end
   end
   return nil
 end
@@ -60,6 +69,19 @@ end
 
 local function wrap_gameobject(h)
   return setmetatable({ _h = h }, gameobject_mt)
+end
+
+local audiosource_mt = {}
+audiosource_mt.__index = function(self, key)
+  if key == "Play" then
+    return function(self) F.audio_play(self._h) end
+  elseif key == "Stop" then
+    return function(self) F.audio_stop(self._h) end
+  end
+  return nil
+end
+wrap_audiosource = function(h)
+  return setmetatable({ _h = h }, audiosource_mt)
 end
 
 GameObject = {}

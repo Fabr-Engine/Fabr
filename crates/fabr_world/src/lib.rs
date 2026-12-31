@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use fabr_core::{Handle, Slab};
 use fabr_math::Mat4;
 use fabr_scene::{
-    BoxCollider, Camera, Component as SceneComponent, Light, MeshRenderer, ObjectId, Rigidbody,
-    Scene, SphereCollider, Transform,
+    AudioListener, AudioSource, BoxCollider, Camera, Component as SceneComponent, Light,
+    MeshRenderer, ObjectId, Rigidbody, Scene, SphereCollider, Transform,
 };
 
 /// Marker for component types stored in the world's `SoA` columns.
@@ -35,6 +35,12 @@ impl Component for BoxCollider {
 }
 impl Component for SphereCollider {
     const NAME: &'static str = "SphereCollider";
+}
+impl Component for AudioSource {
+    const NAME: &'static str = "AudioSource";
+}
+impl Component for AudioListener {
+    const NAME: &'static str = "AudioListener";
 }
 
 #[derive(Clone, Debug)]
@@ -311,6 +317,12 @@ impl World {
                         SceneComponent::SphereCollider(c) => {
                             world.add_component(handle, c.clone());
                         }
+                        SceneComponent::AudioSource(a) => {
+                            world.add_component(handle, a.clone());
+                        }
+                        SceneComponent::AudioListener(a) => {
+                            world.add_component(handle, a.clone());
+                        }
                     }
                 }
                 map.insert(obj.id, handle);
@@ -347,6 +359,12 @@ impl World {
                             }
                             SceneComponent::SphereCollider(c) => {
                                 world.add_component(handle, c.clone());
+                            }
+                            SceneComponent::AudioSource(a) => {
+                                world.add_component(handle, a.clone());
+                            }
+                            SceneComponent::AudioListener(a) => {
+                                world.add_component(handle, a.clone());
                             }
                         }
                     }
