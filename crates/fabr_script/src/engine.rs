@@ -682,7 +682,11 @@ impl ScriptEngine {
             let other = event.other.bits();
             for index in 0..self.instances.len() {
                 let object = self.instances[index].object;
-                if !self.is_alive(object) || !self.is_active_in_hierarchy(object) {
+                if !self.is_alive(object)
+                    || !self.is_active_in_hierarchy(object)
+                    || !self.instances[index].enabled_active
+                    || !self.instances[index].started
+                {
                     continue;
                 }
                 let other_side = if object == trigger {
@@ -740,7 +744,11 @@ impl ScriptEngine {
             let b = event.b.bits();
             for index in 0..self.instances.len() {
                 let object = self.instances[index].object;
-                if !self.is_alive(object) || !self.is_active_in_hierarchy(object) {
+                if !self.is_alive(object)
+                    || !self.is_active_in_hierarchy(object)
+                    || !self.instances[index].enabled_active
+                    || !self.instances[index].started
+                {
                     continue;
                 }
                 let other_side = if object == a {
