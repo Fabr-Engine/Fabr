@@ -1,0 +1,51 @@
+(
+    name: "Crate",
+    objects: [
+        (
+            id: 1,
+            name: "Crate",
+            active: true,
+            parent: None,
+            components: [
+                Transform((
+                    position: (0.0, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                )),
+                MeshRenderer((
+                    mesh: Primitive(Cube),
+                    material: (
+                        shader: Pbr,
+                        base_color: (0.91, 0.45, 0.23, 1.0),
+                        metallic: 0.05,
+                        roughness: 0.55,
+                        texture: None,
+                    ),
+                )),
+            ],
+        ),
+        (
+            id: 2,
+            name: "Lid",
+            active: true,
+            parent: Some(1),
+            components: [
+                Transform((
+                    position: (0.0, 0.75, 0.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.1, 0.2, 1.1),
+                )),
+                MeshRenderer((
+                    mesh: Primitive(Cube),
+                    material: (
+                        shader: Pbr,
+                        base_color: (0.25, 0.65, 0.85, 1.0),
+                        metallic: 0.05,
+                        roughness: 0.55,
+                        texture: None,
+                    ),
+                )),
+            ],
+        ),
+    ],
+)

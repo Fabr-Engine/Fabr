@@ -52,6 +52,8 @@ enum Deferred {
     Redo,
     Create(NewObject),
     AddModel(String),
+    AddPrefab(String),
+    SavePrefab(ObjectId),
     DeleteSelected,
     DeleteComponent(ObjectId, ComponentKind),
     Play,
@@ -263,6 +265,31 @@ impl App {
                         }));
                     }
                     self.selected = Some(id);
+                }
+                Deferred::AddPrefab(path) => match fabr_scene::Prefab::load(Path::new(&path)) {
+                    Ok(prefab) => {
+                        if let Some(root) = self.scene.instantiate(&prefab) {
+                            self.selected = Some(root);
+                            self.status = format!("Instantiated {path}");
+                        }
+                    }
+                    Err(err) => self.status = err,
+                },
+                Deferred::SavePrefab(id) => {
+                    let Some(obj) = self.scene.object(id) else {
+                        return;
+                    };
+                    let file = format!(
+                        "prefabs/{}.prefab",
+                        obj.name.to_lowercase().replace(' ', "_")
+                    );
+                    self.status = match fabr_scene::Prefab::from_scene(&self.scene, id) {
+                        Some(prefab) => match prefab.save(Path::new(&file)) {
+                            Ok(()) => format!("Saved {file}"),
+                            Err(err) => err,
+                        },
+                        None => "Cannot save prefab".to_owned(),
+                    };
                 }
                 Deferred::DeleteSelected => {
                     if let Some(id) = self.selected.take() {
@@ -605,6 +632,22 @@ impl App {
         (draws, light_dir, light_color)
     }
 
+    fn prefab_files(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Ok(entries) = std::fs::read_dir("prefabs") {
+            let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+            paths.sort();
+            for path in paths {
+                if path.extension().and_then(|e| e.to_str()) == Some("prefab")
+                    && let Some(text) = path.to_str()
+                {
+                    out.push(text.to_owned());
+                }
+            }
+        }
+        out
+    }
+
     fn asset_files(&self) -> Vec<String> {
         fn walk(dir: &Path, depth: usize, out: &mut Vec<String>) {
             let Ok(entries) = std::fs::read_dir(dir) else {
@@ -829,6 +872,9 @@ impl App {
                 {
                     deferred.push(Deferred::DeleteSelected);
                 }
+                if ui.button(RichText::new("Save as Prefab").color(TEXT)).clicked() {
+                    deferred.push(Deferred::SavePrefab(id));
+                }
             });
 
         egui::Panel::bottom("project")
@@ -860,6 +906,19 @@ impl App {
                         } else {
                             ui.label(RichText::new(name).color(MUTED).small())
                                 .on_hover_text(&path);
+                        }
+                    }
+                    for path in self.prefab_files() {
+                        let name = Path::new(&path)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(&path);
+                        if ui
+                            .small_button(RichText::new(format!("+ {name}")).color(TEXT))
+                            .on_hover_text(&path)
+                            .clicked()
+                        {
+                            deferred.push(Deferred::AddPrefab(path.clone()));
                         }
                     }
                 });

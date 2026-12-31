@@ -1,0 +1,159 @@
+(
+    name: "prefab_demo",
+    next_id: 8,
+    objects: [
+        (
+            id: 1,
+            name: "Main Camera",
+            active: true,
+            parent: None,
+            components: [
+                Transform((
+                    position: (0.0, 1.9, 5.5),
+                    rotation: (-0.14932743, 0.0, 0.0, 0.98878783),
+                    scale: (1.0, 1.0, 1.0),
+                )),
+                Camera((
+                    field_of_view: 60.0,
+                    near_clip: 0.3,
+                    far_clip: 500.0,
+                    orthographic: false,
+                    orthographic_size: 5.0,
+                )),
+            ],
+        ),
+        (
+            id: 2,
+            name: "Directional Light",
+            active: true,
+            parent: None,
+            components: [
+                Transform((
+                    position: (0.0, 0.0, 0.0),
+                    rotation: (0.4082179, -0.23456971, 0.10938165, 0.87542605),
+                    scale: (1.0, 1.0, 1.0),
+                )),
+                Light((
+                    kind: Directional,
+                    color: (1.0, 0.97, 0.92),
+                    intensity: 1.0,
+                )),
+            ],
+        ),
+        (
+            id: 3,
+            name: "Ground",
+            active: true,
+            parent: None,
+            components: [
+                Transform((
+                    position: (0.0, -0.5, 0.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (7.0, 1.0, 7.0),
+                )),
+                MeshRenderer((
+                    mesh: Primitive(Plane),
+                    material: (
+                        shader: Pbr,
+                        base_color: (0.2, 0.22, 0.26, 1.0),
+                        metallic: 0.05,
+                        roughness: 0.9,
+                        texture: None,
+                    ),
+                )),
+            ],
+        ),
+        (
+            id: 4,
+            name: "Crate",
+            active: true,
+            parent: None,
+            components: [
+                Transform((
+                    position: (-1.3, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                )),
+                MeshRenderer((
+                    mesh: Primitive(Cube),
+                    material: (
+                        shader: Pbr,
+                        base_color: (0.91, 0.45, 0.23, 1.0),
+                        metallic: 0.05,
+                        roughness: 0.55,
+                        texture: None,
+                    ),
+                )),
+            ],
+        ),
+        (
+            id: 5,
+            name: "Lid",
+            active: true,
+            parent: Some(4),
+            components: [
+                Transform((
+                    position: (0.0, 0.75, 0.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.1, 0.2, 1.1),
+                )),
+                MeshRenderer((
+                    mesh: Primitive(Cube),
+                    material: (
+                        shader: Pbr,
+                        base_color: (0.25, 0.65, 0.85, 1.0),
+                        metallic: 0.05,
+                        roughness: 0.55,
+                        texture: None,
+                    ),
+                )),
+            ],
+        ),
+        (
+            id: 6,
+            name: "Crate",
+            active: true,
+            parent: None,
+            components: [
+                Transform((
+                    position: (1.3, 0.0, 0.0),
+                    rotation: (0.0, 0.29552022, 0.0, 0.9553365),
+                    scale: (1.0, 1.0, 1.0),
+                )),
+                MeshRenderer((
+                    mesh: Primitive(Cube),
+                    material: (
+                        shader: Pbr,
+                        base_color: (0.91, 0.45, 0.23, 1.0),
+                        metallic: 0.05,
+                        roughness: 0.55,
+                        texture: None,
+                    ),
+                )),
+            ],
+        ),
+        (
+            id: 7,
+            name: "Lid",
+            active: true,
+            parent: Some(6),
+            components: [
+                Transform((
+                    position: (0.0, 0.75, 0.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.1, 0.2, 1.1),
+                )),
+                MeshRenderer((
+                    mesh: Primitive(Cube),
+                    material: (
+                        shader: Pbr,
+                        base_color: (0.25, 0.65, 0.85, 1.0),
+                        metallic: 0.05,
+                        roughness: 0.55,
+                        texture: None,
+                    ),
+                )),
+            ],
+        ),
+    ],
+)
