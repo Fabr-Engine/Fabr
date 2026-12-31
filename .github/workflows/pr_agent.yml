@@ -55,5 +55,5 @@ jobs:
           github_action_config.auto_describe: "true"
           github_action_config.auto_improve: "true"
           github_action_config.handle_push_trigger: "true"
-          github_action_config.push_commands: '["/review"]'
+          github_action_config.push_commands: '["/improve"]'
         run: python -m pr_agent.servers.github_action_runner

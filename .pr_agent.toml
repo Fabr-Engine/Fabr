@@ -6,8 +6,8 @@
 [config]
 model = "openai/kado"
 fallback_models = ["openai/kado"]
-custom_model_max_tokens = 64000
-max_model_tokens = 64000
+custom_model_max_tokens = 96000
+max_model_tokens = 96000
 max_description_tokens = 800
 max_commits_tokens = 800
 ai_timeout = 300
