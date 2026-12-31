@@ -2,6 +2,7 @@
 
 pub mod components;
 pub mod document;
+pub mod prefab;
 pub mod undo;
 
 pub use components::{
@@ -9,6 +10,7 @@ pub use components::{
     MeshRenderer, MeshSource, Rigidbody, ScriptComponent, ShaderKind, SphereCollider, Transform,
 };
 pub use document::{Component, ComponentKind, FromComponent, GameObject, ObjectId, Scene};
+pub use prefab::Prefab;
 pub use undo::UndoStack;
 
 #[cfg(test)]

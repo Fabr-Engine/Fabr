@@ -35,6 +35,7 @@ pub enum Op {
     Raycast = 16,
     AudioPlay = 17,
     AudioStop = 18,
+    Instantiate = 19,
 }
 
 impl Op {
@@ -58,6 +59,7 @@ impl Op {
             16 => Op::Raycast,
             17 => Op::AudioPlay,
             18 => Op::AudioStop,
+            19 => Op::Instantiate,
             _ => return None,
         })
     }
@@ -232,6 +234,15 @@ impl RuntimeState {
                     .map_err(|_| "audio mixer lock poisoned".to_owned())?;
                 mixer.play(Some(handle), Arc::new(clip), source.volume, source.looping);
                 Ok(Value::Nil)
+            }
+            Op::Instantiate => {
+                let handle = self.arg_handle(args, 0)?;
+                let h = self.object(handle)?;
+                let clone = self
+                    .world
+                    .instantiate(h)
+                    .ok_or_else(|| "Instantiate failed".to_owned())?;
+                Ok(Value::Handle(clone.bits()))
             }
             Op::AudioStop => {
                 let handle = self.arg_handle(args, 0)?;

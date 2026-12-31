@@ -117,3 +117,25 @@ function Physics.Raycast(origin, direction, maxDistance)
   end
   return wrap_gameobject(h)
 end
+
+Object = {}
+function Object.Instantiate(target, position, rotation)
+  local handle = target._h or target
+  local h = F.instantiate(handle)
+  if h == nil then
+    return nil
+  end
+  local go = wrap_gameobject(h)
+  if position then
+    go.transform.position = position
+  end
+  if rotation then
+    go.transform.rotation = rotation
+  end
+  return go
+end
+function Object.Destroy(target)
+  F.destroy(target._h or target)
+end
+Instantiate = Object.Instantiate
+Destroy = Object.Destroy

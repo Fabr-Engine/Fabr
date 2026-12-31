@@ -297,6 +297,20 @@ fn build_lua(runtime: &Runtime) -> mlua::Result<Lua> {
         })?,
     )?;
 
+    let rt = runtime.clone();
+    fabr.set(
+        "instantiate",
+        lua.create_function(move |_, h: u64| -> mlua::Result<Option<u64>> {
+            match rt
+                .execute(Op::Instantiate, &[Value::Handle(h)])
+                .map_err(rt_err)?
+            {
+                Value::Handle(bits) => Ok(Some(bits)),
+                _ => Ok(None),
+            }
+        })?,
+    )?;
+
     lua.globals().set("_fabr", fabr)?;
     lua.load(include_str!("lua_sdk.lua"))
         .set_name("fabr_sdk")

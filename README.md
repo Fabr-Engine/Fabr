@@ -24,6 +24,9 @@ basic post-processing.
   scene target (`R16G16B16A16_SFLOAT`) and a fullscreen ACES tonemap + gamma post pass into
   the output target; editor and player viewport show the post-processed image
 - player: per-object material key cache (no per-frame Material hashing/cloning)
+- prefabs / Instantiate: `fabr_scene::Prefab` (capture a subtree, RON `.prefab` files,
+  `Scene::instantiate` / `instantiate_at`), `World::instantiate` (clones object + children
+  + components), `Object.Instantiate` / `Object.Destroy` in Lua, C# and Rust scripting
 
 - `fabr_render_gl`: own OpenGL 3.3 core backend (glutin + glow, GLX/EGL context), instanced
   PBR + unlit shaders, `GlRenderer` API, demo binary `gl_demo`; player selects it with

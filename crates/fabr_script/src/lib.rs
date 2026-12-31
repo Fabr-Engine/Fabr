@@ -373,6 +373,61 @@ mod tests {
     }
 
     #[test]
+    fn lua_instantiate_and_destroy() {
+        use fabr_scene::MeshRenderer;
+        let path = temp_script(
+            "spawn.lua",
+            r#"
+            local copy = nil
+            local done = false
+            function Update()
+                if not done and copy == nil then
+                    copy = Instantiate(gameObject, Vector3(2, 0, 0), Vector3(0, 45, 0))
+                    copy.name = "Clone"
+                    Debug.Log("spawned " .. copy.name)
+                elseif copy ~= nil and Time.time > 0.1 then
+                    Destroy(copy)
+                    copy = nil
+                    done = true
+                    Debug.Log("destroyed")
+                end
+            end
+            "#,
+        );
+        let mut scene = Scene::new("spawn");
+        let cube = scene.create_object("Cube", None);
+        {
+            let obj = scene.object_mut(cube).unwrap();
+            obj.add_component(Component::MeshRenderer(MeshRenderer::default()));
+            obj.add_component(Component::Script(ScriptComponent {
+                script: path.to_string_lossy().into_owned(),
+            }));
+        }
+        let mut engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        engine.update(0.05);
+        {
+            let world = engine.world();
+            assert_eq!(world.len(), 2, "clone created");
+            let (clone, _) = world
+                .objects()
+                .find(|(_, o)| o.name == "Clone")
+                .expect("clone named");
+            assert!(world.has::<MeshRenderer>(clone), "components cloned");
+            let t = world.get::<Transform>(clone).unwrap();
+            assert_eq!(t.position, Vec3::new(2.0, 0.0, 0.0));
+            assert!((t.euler_degrees().y - 45.0).abs() < 1e-2);
+        }
+        engine.update(0.1);
+        assert_eq!(engine.world().len(), 1, "clone destroyed");
+        let logs = engine.logs();
+        assert!(logs.contains(&"spawned Clone".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"destroyed".to_owned()), "{logs:?}");
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn lua_errors_are_reported_not_panicked() {
         let path = temp_script("broken.lua", "function Update( transform:nope() end");
         let scene = scripted_scene(&path);

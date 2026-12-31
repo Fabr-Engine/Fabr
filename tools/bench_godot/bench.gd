@@ -46,6 +46,7 @@ func _ready() -> void:
 	cam.current = true
 	var light := DirectionalLight3D.new()
 	light.rotation_degrees = Vector3(-50, -30, 0)
+	light.shadow_enabled = true
 	add_child(light)
 	last_usec = Time.get_ticks_usec()
 

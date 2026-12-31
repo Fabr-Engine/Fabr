@@ -130,6 +130,14 @@ impl<'a> Context<'a> {
         let _ = self.call(Op::Destroy, &[Value::Handle(handle)]);
     }
 
+    /// Unity: `Object.Instantiate(original)`; returns the clone root handle.
+    pub fn instantiate(&self, handle: u64) -> Option<u64> {
+        match self.call(Op::Instantiate, &[Value::Handle(handle)]) {
+            Ok(Value::Handle(h)) => Some(h),
+            _ => None,
+        }
+    }
+
     /// Unity: `AudioSource.Play` on the object's `AudioSource` component.
     pub fn play_audio(&self, handle: u64) {
         let _ = self.call(Op::AudioPlay, &[Value::Handle(handle)]);

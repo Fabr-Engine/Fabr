@@ -57,6 +57,7 @@ trait Column: Send + Sync {
     fn clone_box(&self) -> Box<dyn Column>;
     fn ensure_row(&mut self, index: usize);
     fn clear_row(&mut self, index: usize);
+    fn copy_row(&mut self, from: usize, to: usize);
 }
 
 struct ColumnVec<T> {
@@ -84,6 +85,13 @@ impl<T: Clone + Send + Sync + 'static> Column for ColumnVec<T> {
         if let Some(row) = self.rows.get_mut(index) {
             *row = None;
         }
+    }
+    fn copy_row(&mut self, from: usize, to: usize) {
+        let value = self.rows.get(from).cloned().flatten();
+        if self.rows.len() <= to {
+            self.rows.resize(to + 1, None);
+        }
+        self.rows[to] = value;
     }
 }
 
@@ -380,6 +388,57 @@ impl World {
         (world, map)
     }
 
+    /// Unity: `Object.Instantiate(original)`. Clones the object and its descendants as a new
+    /// subtree under the same parent and returns the new root handle.
+    pub fn instantiate(&mut self, source: Handle<WorldObject>) -> Option<Handle<WorldObject>> {
+        let source_obj = self.objects.get(source)?.clone();
+        let mut frontier = vec![source];
+        let mut order = Vec::new();
+        while !frontier.is_empty() {
+            let next: Vec<Handle<WorldObject>> = frontier
+                .iter()
+                .flat_map(|parent| {
+                    self.objects
+                        .iter()
+                        .filter(|(_, o)| o.parent == Some(*parent))
+                        .map(|(h, _)| h)
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            order.extend(frontier.iter().copied());
+            frontier = next;
+            if order.len() > 100_000 {
+                return None;
+            }
+        }
+        let mut map: HashMap<Handle<WorldObject>, Handle<WorldObject>> = HashMap::new();
+        for original in order {
+            let obj = self.objects.get(original)?.clone();
+            let parent = if original == source {
+                source_obj.parent
+            } else {
+                obj.parent.and_then(|p| map.get(&p).copied())
+            };
+            let is_root = original == source;
+            let new_handle = self.create_object(obj.name.clone(), parent);
+            if let Some(new_obj) = self.objects.get_mut(new_handle) {
+                new_obj.active = obj.active;
+            }
+            let from = original.index() as usize;
+            let to = new_handle.index() as usize;
+            for col in self.columns.values_mut() {
+                col.copy_row(from, to);
+            }
+            if is_root {
+                // create_object resets Transform to default; copy_row restored the source's.
+                map.insert(original, new_handle);
+            } else {
+                map.insert(original, new_handle);
+            }
+        }
+        map.get(&source).copied()
+    }
+
     pub fn snapshot(&self) -> World {
         self.clone()
     }
@@ -478,6 +537,61 @@ mod tests {
         let child_w = map[&child];
         let parent_w = map[&parent];
         assert_eq!(world.object(child_w).unwrap().parent, Some(parent_w));
+    }
+
+    #[test]
+    fn instantiate_clones_components_and_children() {
+        let mut world = World::new();
+        let source = world.create_object("Crate", None);
+        world.add_component(source, MeshRenderer::default());
+        world.get_mut::<Transform>(source).unwrap().position = Vec3::new(1.0, 2.0, 3.0);
+        let child = world.create_object("Lid", Some(source));
+        world.get_mut::<Transform>(child).unwrap().position = Vec3::new(0.0, 0.5, 0.0);
+        assert_eq!(world.len(), 2);
+
+        let clone = world.instantiate(source).expect("clone");
+        assert_ne!(clone, source);
+        assert_eq!(world.len(), 4);
+        let clone_obj = world.object(clone).unwrap();
+        assert_eq!(clone_obj.name, "Crate");
+        assert_eq!(clone_obj.parent, None);
+        assert!(world.has::<MeshRenderer>(clone));
+        assert_eq!(
+            world.get::<Transform>(clone).unwrap().position,
+            Vec3::new(1.0, 2.0, 3.0)
+        );
+        let children: Vec<Handle<WorldObject>> = world
+            .objects()
+            .filter(|(_, o)| o.parent == Some(clone))
+            .map(|(h, _)| h)
+            .collect();
+        assert_eq!(children.len(), 1);
+        assert_eq!(world.object(children[0]).unwrap().name, "Lid");
+        assert_eq!(
+            world.get::<Transform>(children[0]).unwrap().position,
+            Vec3::new(0.0, 0.5, 0.0)
+        );
+
+        world.get_mut::<Transform>(clone).unwrap().position = Vec3::new(9.0, 9.0, 9.0);
+        assert_eq!(
+            world.get::<Transform>(source).unwrap().position,
+            Vec3::new(1.0, 2.0, 3.0)
+        );
+        assert!(
+            world
+                .instantiate(fabr_core::Handle::from_bits(u64::MAX))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn instantiate_keeps_parent_for_clone_root() {
+        let mut world = World::new();
+        let parent = world.create_object("Parent", None);
+        let child = world.create_object("Child", Some(parent));
+        let clone = world.instantiate(child).unwrap();
+        assert_eq!(world.object(clone).unwrap().parent, Some(parent));
+        assert_eq!(world.len(), 3);
     }
 
     #[test]

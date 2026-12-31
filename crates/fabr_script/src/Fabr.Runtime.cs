@@ -148,6 +148,38 @@ namespace Fabr
         public virtual void OnTriggerExit(GameObject other) { }
     }
 
+    public static class Object
+    {
+        public static GameObject Instantiate(GameObject original)
+        {
+            if (original == null)
+            {
+                return null;
+            }
+            ulong h = Native.Instantiate(original.handle);
+            return h == 0 ? null : new GameObject(h);
+        }
+
+        public static GameObject Instantiate(GameObject original, Vector3 position, Vector3 rotation)
+        {
+            GameObject clone = Instantiate(original);
+            if (clone != null)
+            {
+                clone.transform.position = position;
+                clone.transform.rotation = rotation;
+            }
+            return clone;
+        }
+
+        public static void Destroy(GameObject obj)
+        {
+            if (obj != null)
+            {
+                Native.Destroy(obj.handle);
+            }
+        }
+    }
+
     public static class Physics
     {
         public static bool Raycast(Vector3 origin, Vector3 direction, out GameObject other, float maxDistance = 1000f)
@@ -317,6 +349,12 @@ namespace Fabr
             });
             handle = r.kind == 4 ? (ulong)r.num : 0UL;
             return r.kind == 4;
+        }
+
+        internal static ulong Instantiate(ulong h)
+        {
+            FabrVal r = Invoke(19, new[] { new FabrVal { kind = 4, num = h } });
+            return r.kind == 4 ? (ulong)r.num : 0UL;
         }
 
         internal static void Audio(uint op, ulong h)
