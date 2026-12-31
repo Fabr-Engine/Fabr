@@ -213,3 +213,20 @@ Real Wayland display, vsync off, MAILBOX, 200 frames (1M) / 300 frames (10k), in
   `[csharp exception] Type: message` and the behaviour stays alive.
 - Test: `csharp_null_reference_is_logged_not_fatal` (was a segfault before the fix).
   fabr_script: 31 tests pass (3 runs), clippy/fmt clean.
+
+## Coverage follow-up 4 — TriggerStay and collision callbacks
+
+- `fabr_physics`: `StepEvents { triggers, collisions }`, `TriggerKind::Stay`,
+  `CollisionKind::{Enter, Stay, Exit}` + `CollisionEvent`; `PhysicsWorld::step_events` records
+  AABB contacts during rigidbody push-out and diffs pairs across fixed steps. `step()` keeps
+  its Enter/Exit-only return for existing callers.
+- `ScriptEngine`: dispatches trigger Enter/Stay/Exit and collision Enter/Stay/Exit to both
+  involved objects; Lua `OnTriggerStay` / `OnCollisionEnter/Stay/Exit`, C#
+  `FabrBehaviour.OnTriggerStay` / `OnCollision*` (new `ScriptHost.Collision` entry point),
+  Rust ABI v5 (`fabr_plugin_collision`, kind codes 0/1/2, `Behaviour::on_trigger_stay`,
+  `on_collision_*`).
+- Tests: `step_events_reports_trigger_stay`, `collisions_report_enter_stay_and_exit`
+  (fabr_physics); `lua_trigger_stay_and_collision_callbacks`, `csharp_collision_callbacks`.
+  105 tests pass, clippy/fmt clean.
+- Docs: lifecycle hooks table + divergences; API coverage rows updated.
+- Benchmarks re-run — no regression.

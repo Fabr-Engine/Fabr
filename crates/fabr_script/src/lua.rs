@@ -83,14 +83,11 @@ impl LuaBehaviour {
         call_hook(&self.lua, "FixedUpdate", ()).map_err(|e| format!("{}: {e}", self.path.display()))
     }
 
-    pub fn trigger(&self, other: u64, entered: bool) -> Result<(), String> {
+    /// Calls `hook(other)` where `other` is wrapped as a `GameObject` (trigger and collision
+    /// callbacks).
+    pub fn object_hook(&self, hook: &str, other: u64) -> Result<(), String> {
         let wrap: Function = self.lua.globals().get("__fabr_wrap").map_err(lua_err)?;
         let other_go: mlua::Value = wrap.call(other).map_err(lua_err)?;
-        let hook = if entered {
-            "OnTriggerEnter"
-        } else {
-            "OnTriggerExit"
-        };
         call_hook(&self.lua, hook, other_go).map_err(|e| format!("{}: {e}", self.path.display()))
     }
 

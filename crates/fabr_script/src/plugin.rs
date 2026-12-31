@@ -7,7 +7,7 @@ use fabr_math::{Quat, Vec3};
 use crate::runtime::Op;
 use crate::value::Value;
 
-pub const ABI_VERSION: u32 = 4;
+pub const ABI_VERSION: u32 = 5;
 
 pub const KIND_NIL: u32 = 0;
 pub const KIND_BOOL: u32 = 1;
@@ -76,9 +76,14 @@ pub trait Behaviour: Send + 'static {
     /// Unity: `FixedUpdate`, called on the physics fixed timestep.
     fn fixed_update(&mut self, _ctx: &Context<'_>, _dt: f32) {}
     fn update(&mut self, ctx: &Context<'_>, dt: f32);
-    /// Unity: `OnTriggerEnter` / `OnTriggerExit` (receives the other object handle).
+    /// Unity: `OnTriggerEnter` / `OnTriggerStay` / `OnTriggerExit` (other object handle).
     fn on_trigger_enter(&mut self, _ctx: &Context<'_>, _other: u64) {}
+    fn on_trigger_stay(&mut self, _ctx: &Context<'_>, _other: u64) {}
     fn on_trigger_exit(&mut self, _ctx: &Context<'_>, _other: u64) {}
+    /// Unity: `OnCollisionEnter` / `OnCollisionStay` / `OnCollisionExit` (other object handle).
+    fn on_collision_enter(&mut self, _ctx: &Context<'_>, _other: u64) {}
+    fn on_collision_stay(&mut self, _ctx: &Context<'_>, _other: u64) {}
+    fn on_collision_exit(&mut self, _ctx: &Context<'_>, _other: u64) {}
 }
 
 pub struct Context<'a> {
@@ -989,15 +994,34 @@ macro_rules! export_behaviour {
             host: *const $crate::plugin::FabrHost,
             object: u64,
             other: u64,
-            entered: u32,
+            kind: u32,
         ) {
             let ctx = unsafe { $crate::plugin::Context::from_raw(host, object) };
             let mut list = __FABR_INSTANCES.lock().unwrap();
             if let Some(Some(behaviour)) = list.get_mut(id as usize) {
-                if entered != 0 {
-                    behaviour.on_trigger_enter(&ctx, other);
-                } else {
-                    behaviour.on_trigger_exit(&ctx, other);
+                match kind {
+                    0 => behaviour.on_trigger_enter(&ctx, other),
+                    1 => behaviour.on_trigger_exit(&ctx, other),
+                    _ => behaviour.on_trigger_stay(&ctx, other),
+                }
+            }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn fabr_plugin_collision(
+            id: u64,
+            host: *const $crate::plugin::FabrHost,
+            object: u64,
+            other: u64,
+            kind: u32,
+        ) {
+            let ctx = unsafe { $crate::plugin::Context::from_raw(host, object) };
+            let mut list = __FABR_INSTANCES.lock().unwrap();
+            if let Some(Some(behaviour)) = list.get_mut(id as usize) {
+                match kind {
+                    0 => behaviour.on_collision_enter(&ctx, other),
+                    1 => behaviour.on_collision_exit(&ctx, other),
+                    _ => behaviour.on_collision_stay(&ctx, other),
                 }
             }
         }

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use fabr_core::Handle;
-use fabr_physics::{PhysicsWorld, TriggerEvent, TriggerKind};
+use fabr_physics::{CollisionEvent, CollisionKind, PhysicsWorld, TriggerEvent, TriggerKind};
 use fabr_scene::{Scene, ScriptComponent};
 use fabr_world::{World, WorldObject};
 
@@ -555,7 +555,11 @@ impl ScriptEngine {
     fn dispatch_triggers(&mut self, events: &[TriggerEvent]) {
         let runtime = self.runtime.clone();
         for event in events {
-            let entered = event.kind == TriggerKind::Enter;
+            let (code, hook) = match event.kind {
+                TriggerKind::Enter => (0, "OnTriggerEnter"),
+                TriggerKind::Exit => (1, "OnTriggerExit"),
+                TriggerKind::Stay => (2, "OnTriggerStay"),
+            };
             let trigger = event.trigger.bits();
             let other = event.other.bits();
             for index in 0..self.instances.len() {
@@ -568,7 +572,7 @@ impl ScriptEngine {
                 };
                 let result: Result<(), String> = match &self.instances[index].host {
                     #[cfg(feature = "lua")]
-                    Host::Lua(lua) => lua.trigger(other_side, entered),
+                    Host::Lua(lua) => lua.object_hook(hook, other_side),
                     #[cfg(feature = "rust")]
                     Host::Rust { id } => {
                         if let Some(plugin) = self.plugins.get(&self.instances[index].path) {
@@ -577,7 +581,7 @@ impl ScriptEngine {
                                 *id,
                                 self.instances[index].object,
                                 other_side,
-                                entered,
+                                code,
                             );
                         }
                         Ok(())
@@ -589,7 +593,61 @@ impl ScriptEngine {
                                 *id,
                                 self.instances[index].object,
                                 other_side,
-                                entered,
+                                code as i32,
+                            );
+                        }
+                        Ok(())
+                    }
+                };
+                if let Err(err) = result {
+                    self.record_error(index, err);
+                }
+            }
+        }
+    }
+
+    fn dispatch_collisions(&mut self, events: &[CollisionEvent]) {
+        let runtime = self.runtime.clone();
+        for event in events {
+            let (code, hook) = match event.kind {
+                CollisionKind::Enter => (0, "OnCollisionEnter"),
+                CollisionKind::Exit => (1, "OnCollisionExit"),
+                CollisionKind::Stay => (2, "OnCollisionStay"),
+            };
+            let a = event.a.bits();
+            let b = event.b.bits();
+            for index in 0..self.instances.len() {
+                let other_side = if self.instances[index].object == a {
+                    b
+                } else if self.instances[index].object == b {
+                    a
+                } else {
+                    continue;
+                };
+                let result: Result<(), String> = match &self.instances[index].host {
+                    #[cfg(feature = "lua")]
+                    Host::Lua(lua) => lua.object_hook(hook, other_side),
+                    #[cfg(feature = "rust")]
+                    Host::Rust { id } => {
+                        if let Some(plugin) = self.plugins.get(&self.instances[index].path) {
+                            plugin.collision(
+                                &runtime,
+                                *id,
+                                self.instances[index].object,
+                                other_side,
+                                code,
+                            );
+                        }
+                        Ok(())
+                    }
+                    Host::Cs { id } => {
+                        if let Some(plugin) = self.cs_plugins.get(&self.instances[index].path) {
+                            plugin.collision(
+                                &runtime,
+                                *id,
+                                self.instances[index].object,
+                                other_side,
+                                code as i32,
                             );
                         }
                         Ok(())
@@ -692,9 +750,10 @@ impl ScriptEngine {
                 s.delta_time = fixed_dt;
                 s.fixed_time += fixed_dt;
             });
-            let events = runtime.with_state(|s| self.physics.step(&mut s.world, fixed_dt));
+            let events = runtime.with_state(|s| self.physics.step_events(&mut s.world, fixed_dt));
             self.run_fixed_update(fixed_dt);
-            self.dispatch_triggers(&events);
+            self.dispatch_triggers(&events.triggers);
+            self.dispatch_collisions(&events.collisions);
             self.flush_destroyed();
         }
         runtime.with_state(|s| s.delta_time = frame_dt);

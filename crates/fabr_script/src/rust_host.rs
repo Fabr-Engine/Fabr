@@ -40,6 +40,7 @@ pub struct RustPlugin {
     update: UpdateFn,
     late_update: UpdateFn,
     trigger: TriggerFn,
+    collision: TriggerFn,
     destroy: DestroyFn,
 }
 
@@ -98,6 +99,9 @@ impl RustPlugin {
             let trigger = *lib
                 .get::<TriggerFn>(b"fabr_plugin_trigger\0")
                 .map_err(|e| format!("{}: missing fabr_plugin_trigger: {e}", path.display()))?;
+            let collision = *lib
+                .get::<TriggerFn>(b"fabr_plugin_collision\0")
+                .map_err(|e| format!("{}: missing fabr_plugin_collision: {e}", path.display()))?;
             let destroy = *lib
                 .get::<DestroyFn>(b"fabr_plugin_destroy\0")
                 .map_err(|e| format!("{}: missing fabr_plugin_destroy: {e}", path.display()))?;
@@ -116,6 +120,7 @@ impl RustPlugin {
                 update,
                 late_update,
                 trigger,
+                collision,
                 destroy,
             })
         }
@@ -202,13 +207,24 @@ impl RustPlugin {
         unsafe { (self.fixed_update)(id, &host, object, dt) };
     }
 
-    pub fn trigger(&self, runtime: &Runtime, id: u64, object: u64, other: u64, entered: bool) {
+    /// `kind`: 0 = Enter, 1 = Exit, 2 = Stay.
+    pub fn trigger(&self, runtime: &Runtime, id: u64, object: u64, other: u64, kind: u32) {
         let data = HostData {
             runtime: runtime.clone(),
             out_str: RefCell::new(Vec::new()),
         };
         let host = make_host(&data);
-        unsafe { (self.trigger)(id, &host, object, other, u32::from(entered)) };
+        unsafe { (self.trigger)(id, &host, object, other, kind) };
+    }
+
+    /// `kind`: 0 = Enter, 1 = Exit, 2 = Stay.
+    pub fn collision(&self, runtime: &Runtime, id: u64, object: u64, other: u64, kind: u32) {
+        let data = HostData {
+            runtime: runtime.clone(),
+            out_str: RefCell::new(Vec::new()),
+        };
+        let host = make_host(&data);
+        unsafe { (self.collision)(id, &host, object, other, kind) };
     }
 
     pub fn destroy(&self, id: u64) {

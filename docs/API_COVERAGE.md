@@ -31,8 +31,8 @@ the Notes column.
 | `OnEnable` / `OnDisable` | done | Activation transitions: Awake → OnEnable → Start; OnDisable on deactivation and before OnDestroy. Docs: `docs/sdk/lifecycle.md`. |
 | `LateUpdate` | done | Runs after all `Update` hooks each frame. |
 | `OnTriggerEnter` / `OnTriggerExit` | done | Argument is the other `GameObject`. |
-| `OnTriggerStay` | missing | |
-| `OnCollisionEnter` / `Exit` / `Stay` | missing | |
+| `OnTriggerStay` | done | Emitted every fixed step while overlapping. Docs: `docs/sdk/lifecycle.md`. |
+| `OnCollisionEnter` / `Exit` / `Stay` | done | Emitted from AABB contacts during rigidbody push-out, to both objects; dynamic-vs-dynamic pairs not resolved (no callbacks); no `Collision` contact data. |
 | Coroutines (`StartCoroutine`, `WaitForSeconds`, …) | missing | |
 | `Invoke` / `InvokeRepeating` / `CancelInvoke` | missing | |
 | Script hosts | done | Lua 5.4, C# (Roslyn + hostfxr), Rust cdylib; hot reload in the editor. |
@@ -152,7 +152,7 @@ the Notes column.
 | `Physics.Raycast` | partial | Returns the hit object only; no `RaycastAll`, `SphereCast`, `OverlapSphere`, layers. |
 | `Physics.gravity` | partial | Fixed -9.81, not writable. |
 | `OnTriggerEnter` / `OnTriggerExit` | done | |
-| Collisions / `OnCollisionEnter` | missing | Push-out only, no collision callbacks. |
+| Collisions / `OnCollisionEnter` | partial | `OnCollisionEnter/Stay/Exit` callbacks exist; contact solver is AABB push-out only (no dynamic-vs-dynamic, friction, restitution, contact points). |
 | `CharacterController` | missing | |
 | Joints, `MeshCollider`, `CapsuleCollider` | missing | |
 | 2D physics | missing | |

@@ -993,7 +993,15 @@ namespace Fabr
 
         public virtual void OnTriggerEnter(GameObject other) { }
 
+        public virtual void OnTriggerStay(GameObject other) { }
+
         public virtual void OnTriggerExit(GameObject other) { }
+
+        public virtual void OnCollisionEnter(GameObject other) { }
+
+        public virtual void OnCollisionStay(GameObject other) { }
+
+        public virtual void OnCollisionExit(GameObject other) { }
 
         public virtual void OnDestroy() { }
     }
@@ -1681,7 +1689,7 @@ namespace Fabr
         }
 
         [UnmanagedCallersOnly]
-        public static void Trigger(long id, IntPtr host, ulong objectHandle, ulong other, int entered)
+        public static void Trigger(long id, IntPtr host, ulong objectHandle, ulong other, int kind)
         {
             Run(() =>
             {
@@ -1691,13 +1699,43 @@ namespace Fabr
                 }
                 Bind(host);
                 var otherGo = new GameObject(other);
-                if (entered != 0)
+                if (kind == 0)
                 {
                     Safe(() => behaviour.OnTriggerEnter(otherGo));
                 }
-                else
+                else if (kind == 1)
                 {
                     Safe(() => behaviour.OnTriggerExit(otherGo));
+                }
+                else
+                {
+                    Safe(() => behaviour.OnTriggerStay(otherGo));
+                }
+            });
+        }
+
+        [UnmanagedCallersOnly]
+        public static void Collision(long id, IntPtr host, ulong objectHandle, ulong other, int kind)
+        {
+            Run(() =>
+            {
+                if (!Instances.TryGetValue(id, out FabrBehaviour behaviour))
+                {
+                    return;
+                }
+                Bind(host);
+                var otherGo = new GameObject(other);
+                if (kind == 0)
+                {
+                    Safe(() => behaviour.OnCollisionEnter(otherGo));
+                }
+                else if (kind == 1)
+                {
+                    Safe(() => behaviour.OnCollisionExit(otherGo));
+                }
+                else
+                {
+                    Safe(() => behaviour.OnCollisionStay(otherGo));
                 }
             });
         }

@@ -12,7 +12,8 @@ order. The engine (`fabr_script::ScriptEngine`) drives them.
 | `FixedUpdate` | Every fixed physics step (default 0.02 s) | Physics steps before `FixedUpdate`; `Time.deltaTime` is the fixed step inside the hook. |
 | `Update` | Every frame | `Time.deltaTime` is the frame delta clamped to 0.3333 s (Unity `maximumDeltaTime`). |
 | `LateUpdate` | Every frame after all `Update` hooks | Same active/dead filtering as `Update`. |
-| `OnTriggerEnter(other)` / `OnTriggerExit(other)` | After the physics step that started/ended an overlap | `other` is the other `GameObject`. |
+| `OnTriggerEnter(other)` / `OnTriggerStay(other)` / `OnTriggerExit(other)` | After each fixed physics step while a trigger overlap starts / persists / ends | `other` is the other `GameObject`. |
+| `OnCollisionEnter(other)` / `OnCollisionStay(other)` / `OnCollisionExit(other)` | After each fixed physics step when a rigidbody starts / keeps / stops touching a non-trigger collider | Sent to both objects' scripts; `other` is the other `GameObject`. |
 | `OnDisable` | When the object becomes inactive or is destroyed | Runs before `OnDestroy` when the object is destroyed. |
 | `OnDestroy` | When the object is destroyed (`Object.Destroy` or an ancestor destroyed), and on scene unload | The destroyed object already left the world; other objects can still be accessed. |
 
@@ -88,17 +89,21 @@ impl Behaviour for Lifecycle {
 export_behaviour!(Lifecycle);
 ```
 
-Rust plugin ABI: version 4 (`fabr_plugin_awake`, `fabr_plugin_on_enable`, `fabr_plugin_on_disable`,
-`fabr_plugin_start`, `fabr_plugin_late_update`, `fabr_plugin_on_destroy`, plus the existing
-update/fixed_update/trigger entries).
+Rust plugin ABI: version 5 (`fabr_plugin_trigger` / `fabr_plugin_collision` take a kind code:
+0 = Enter, 1 = Exit, 2 = Stay; `Behaviour` has `on_trigger_*` and `on_collision_*` hooks).
 
 Tests: `lua_lifecycle_awake_start_fixed_update_update_ondestroy`,
 `lua_on_enable_disable_and_late_update`, `lua_inactive_object_awakes_when_activated`,
-`csharp_lifecycle_awake_update_ondestroy`, `csharp_on_enable_disable_and_late_update` in
-`crates/fabr_script/src/lib.rs`.
+`lua_trigger_stay_and_collision_callbacks`, `csharp_lifecycle_awake_update_ondestroy`,
+`csharp_on_enable_disable_and_late_update`, `csharp_collision_callbacks` in
+`crates/fabr_script/src/lib.rs`; `step_events_reports_trigger_stay`,
+`collisions_report_enter_stay_and_exit` in `crates/fabr_physics/src/lib.rs`.
 
 Divergences from Unity: activation/deactivation hooks are processed at the start of the next
-frame rather than instantaneously; `OnTriggerStay`, `OnCollisionEnter/Exit/Stay`, coroutines
-and `Invoke` are not implemented. `Object.Destroy` removes the object immediately instead of
-end-of-frame; `OnDisable`/`OnDestroy` still run at the end of the step. Hot reload restarts
-the behaviour (`Awake` is not re-run, `Start` is called on the fresh instance).
+frame rather than instantaneously; collisions are approximated by AABB overlap during the
+push-out resolution (dynamic-vs-dynamic pairs are not resolved, so they do not emit collision
+callbacks) and there is no contact point/normal data (`other` is the only argument, not a
+`Collision` object). Coroutines and `Invoke` are not implemented. `Object.Destroy` removes
+the object immediately instead of end-of-frame; `OnDisable`/`OnDestroy` still run at the end
+of the step. Hot reload restarts the behaviour (`Awake` is not re-run, `Start` is called on
+the fresh instance).

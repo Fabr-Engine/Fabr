@@ -2108,4 +2108,155 @@ public class NreProbe : FabrBehaviour
         );
         let _ = std::fs::remove_file(&path);
     }
+    #[test]
+    fn lua_trigger_stay_and_collision_callbacks() {
+        use fabr_scene::{BoxCollider, Rigidbody};
+        let path = temp_script(
+            "callbacks.lua",
+            r#"
+function OnTriggerEnter(other) Debug.Log("trigger enter " .. other.name) end
+function OnTriggerStay(other) Debug.Log("trigger stay " .. other.name) end
+function OnCollisionEnter(other) Debug.Log("collision enter " .. other.name) end
+function OnCollisionStay(other) Debug.Log("collision stay " .. other.name) end
+function OnCollisionExit(other) Debug.Log("collision exit " .. other.name) end
+"#,
+        );
+        let mut scene = Scene::new("phys");
+        let ground = scene.create_object("Ground", None);
+        {
+            let obj = scene.object_mut(ground).unwrap();
+            obj.add_component(Component::BoxCollider(BoxCollider {
+                size: Vec3::new(20.0, 1.0, 20.0),
+                is_trigger: false,
+            }));
+            obj.transform_mut().position = Vec3::new(0.0, -0.5, 0.0);
+        }
+        let zone = scene.create_object("Zone", None);
+        {
+            let obj = scene.object_mut(zone).unwrap();
+            obj.add_component(Component::BoxCollider(BoxCollider {
+                size: Vec3::new(1.2, 1.2, 20.0),
+                is_trigger: true,
+            }));
+            obj.transform_mut().position = Vec3::new(0.0, 2.0, 0.0);
+        }
+        let cube = scene.create_object("Cube", None);
+        {
+            let obj = scene.object_mut(cube).unwrap();
+            obj.add_component(Component::BoxCollider(BoxCollider::default()));
+            obj.add_component(Component::Rigidbody(Rigidbody::default()));
+            obj.add_component(Component::Script(ScriptComponent {
+                script: path.to_string_lossy().into_owned(),
+            }));
+            obj.transform_mut().position = Vec3::new(0.0, 4.0, 0.0);
+        }
+        let mut engine = ScriptEngine::new(&scene);
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        for _ in 0..90 {
+            engine.update(1.0 / 60.0);
+        }
+        let logs = engine.logs();
+        assert!(logs.contains(&"trigger enter Zone".to_owned()), "{logs:?}");
+        assert!(logs.contains(&"trigger stay Zone".to_owned()), "{logs:?}");
+        assert!(
+            logs.contains(&"collision enter Ground".to_owned()),
+            "{logs:?}"
+        );
+        assert!(
+            logs.contains(&"collision stay Ground".to_owned()),
+            "{logs:?}"
+        );
+        assert!(
+            !logs.iter().any(|l| l == "collision exit Ground"),
+            "still resting: {logs:?}"
+        );
+        // Teleport away: the resting contact ends with OnCollisionExit.
+        let handle = engine
+            .world()
+            .objects()
+            .find(|(_, o)| o.name == "Cube")
+            .map(|(h, _)| h.bits())
+            .unwrap();
+        engine
+            .runtime()
+            .execute(
+                Op::SetPosition,
+                &[Value::Handle(handle), Value::Vec3([0.0, 12.0, 0.0])],
+            )
+            .unwrap();
+        engine
+            .runtime()
+            .execute(
+                Op::SetVelocity,
+                &[Value::Handle(handle), Value::Vec3([0.0, 0.0, 0.0])],
+            )
+            .unwrap();
+        engine.update(0.04);
+        let logs = engine.logs();
+        assert!(
+            logs.contains(&"collision exit Ground".to_owned()),
+            "{logs:?}"
+        );
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn csharp_collision_callbacks() {
+        use fabr_scene::{BoxCollider, Rigidbody};
+        let path = temp_script(
+            "Callbacks.cs",
+            r#"
+using Fabr;
+
+public class Callbacks : FabrBehaviour
+{
+    public override void OnCollisionEnter(GameObject other) { Debug.Log("cs collision enter " + other.name); }
+    public override void OnCollisionStay(GameObject other) { Debug.Log("cs collision stay " + other.name); }
+    public override void OnCollisionExit(GameObject other) { Debug.Log("cs collision exit " + other.name); }
+}
+"#,
+        );
+        let mut scene = Scene::new("phys");
+        let ground = scene.create_object("Ground", None);
+        {
+            let obj = scene.object_mut(ground).unwrap();
+            obj.add_component(Component::BoxCollider(BoxCollider {
+                size: Vec3::new(20.0, 1.0, 20.0),
+                is_trigger: false,
+            }));
+            obj.transform_mut().position = Vec3::new(0.0, -0.5, 0.0);
+        }
+        let cube = scene.create_object("Cube", None);
+        {
+            let obj = scene.object_mut(cube).unwrap();
+            obj.add_component(Component::BoxCollider(BoxCollider::default()));
+            obj.add_component(Component::Rigidbody(Rigidbody::default()));
+            obj.add_component(Component::Script(ScriptComponent {
+                script: path.to_string_lossy().into_owned(),
+            }));
+            obj.transform_mut().position = Vec3::new(0.0, 3.0, 0.0);
+        }
+        let mut engine = ScriptEngine::new(&scene);
+        if engine.errors().iter().any(|e| e.contains("dotnet")) {
+            let _ = std::fs::remove_file(&path);
+            eprintln!("skipping C# test: dotnet unavailable");
+            return;
+        }
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        for _ in 0..90 {
+            engine.update(1.0 / 60.0);
+        }
+        let logs = engine.logs();
+        assert!(
+            logs.contains(&"cs collision enter Ground".to_owned()),
+            "{logs:?}"
+        );
+        assert!(
+            logs.contains(&"cs collision stay Ground".to_owned()),
+            "{logs:?}"
+        );
+        assert!(engine.errors().is_empty(), "{:?}", engine.errors());
+        let _ = std::fs::remove_file(&path);
+    }
 }

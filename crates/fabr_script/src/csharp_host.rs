@@ -250,6 +250,7 @@ pub struct CsPlugin {
     update: CsUpdateFn,
     late_update: CsUpdateFn,
     trigger: CsTriggerFn,
+    collision: CsTriggerFn,
     destroy: CsDestroyFn,
 }
 
@@ -281,6 +282,7 @@ impl CsPlugin {
             update,
             late_update,
             trigger,
+            collision,
             destroy,
         ) = unsafe {
             let load_fn = runtime.load_fn;
@@ -314,6 +316,7 @@ impl CsPlugin {
             let update: CsUpdateFn = std::mem::transmute(resolve("Update")?);
             let late_update: CsUpdateFn = std::mem::transmute(resolve("LateUpdate")?);
             let trigger: CsTriggerFn = std::mem::transmute(resolve("Trigger")?);
+            let collision: CsTriggerFn = std::mem::transmute(resolve("Collision")?);
             let destroy: CsDestroyFn = std::mem::transmute(resolve("Destroy")?);
             (
                 create,
@@ -326,6 +329,7 @@ impl CsPlugin {
                 update,
                 late_update,
                 trigger,
+                collision,
                 destroy,
             )
         };
@@ -343,6 +347,7 @@ impl CsPlugin {
             update,
             late_update,
             trigger,
+            collision,
             destroy,
         })
     }
@@ -443,7 +448,8 @@ impl CsPlugin {
         unsafe { (self.fixed_update)(id, &host, object, dt) };
     }
 
-    pub fn trigger(&self, runtime: &Runtime, id: i64, object: u64, other: u64, entered: bool) {
+    /// `kind`: 0 = Enter, 1 = Exit, 2 = Stay.
+    pub fn trigger(&self, runtime: &Runtime, id: i64, object: u64, other: u64, kind: i32) {
         let data = HostData {
             runtime: runtime.clone(),
             out_str: RefCell::new(Vec::new()),
@@ -452,7 +458,20 @@ impl CsPlugin {
         let _guard = call_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        unsafe { (self.trigger)(id, &host, object, other, i32::from(entered)) };
+        unsafe { (self.trigger)(id, &host, object, other, kind) };
+    }
+
+    /// `kind`: 0 = Enter, 1 = Exit, 2 = Stay.
+    pub fn collision(&self, runtime: &Runtime, id: i64, object: u64, other: u64, kind: i32) {
+        let data = HostData {
+            runtime: runtime.clone(),
+            out_str: RefCell::new(Vec::new()),
+        };
+        let host = make_host(&data);
+        let _guard = call_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        unsafe { (self.collision)(id, &host, object, other, kind) };
     }
 
     pub fn update(&self, runtime: &Runtime, id: i64, object: u64, dt: f32) {

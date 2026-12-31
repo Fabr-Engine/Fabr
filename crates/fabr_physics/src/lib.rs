@@ -64,6 +64,7 @@ pub struct RaycastHit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TriggerKind {
     Enter,
+    Stay,
     Exit,
 }
 
@@ -72,6 +73,29 @@ pub struct TriggerEvent {
     pub trigger: Handle<WorldObject>,
     pub other: Handle<WorldObject>,
     pub kind: TriggerKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CollisionKind {
+    Enter,
+    Stay,
+    Exit,
+}
+
+/// Contact between a rigidbody and a non-trigger collider (`a` and `b` are the two objects).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CollisionEvent {
+    pub a: Handle<WorldObject>,
+    pub b: Handle<WorldObject>,
+    pub kind: CollisionKind,
+}
+
+/// Everything one fixed physics step produced: trigger overlaps (Enter / Stay / Exit) and
+/// rigidbody contacts (Enter / Stay / Exit).
+#[derive(Clone, Debug, Default)]
+pub struct StepEvents {
+    pub triggers: Vec<TriggerEvent>,
+    pub collisions: Vec<CollisionEvent>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -219,6 +243,7 @@ pub struct PhysicsWorld {
     pub gravity: Vec3,
     pub fixed_dt: f32,
     trigger_pairs: Vec<(Handle<WorldObject>, Handle<WorldObject>)>,
+    collision_pairs: Vec<(Handle<WorldObject>, Handle<WorldObject>)>,
 }
 
 impl Default for PhysicsWorld {
@@ -233,6 +258,7 @@ impl PhysicsWorld {
             gravity: GRAVITY,
             fixed_dt: FIXED_DT,
             trigger_pairs: Vec::new(),
+            collision_pairs: Vec::new(),
         }
     }
 
@@ -276,14 +302,25 @@ impl PhysicsWorld {
         best
     }
 
-    /// Advances the simulation by one fixed step. Returns trigger enter/exit events.
+    /// Unity-style `Step`: advances one fixed step and returns only trigger Enter/Exit events.
     pub fn step(&mut self, world: &mut World, dt: f32) -> Vec<TriggerEvent> {
+        self.step_events(world, dt)
+            .triggers
+            .into_iter()
+            .filter(|e| e.kind != TriggerKind::Stay)
+            .collect()
+    }
+
+    /// Advances the simulation by one fixed step. Returns trigger (Enter / Stay / Exit) and
+    /// rigidbody contact (Enter / Stay / Exit) events.
+    pub fn step_events(&mut self, world: &mut World, dt: f32) -> StepEvents {
         if self.trigger_pairs.is_empty()
+            && self.collision_pairs.is_empty()
             && !world.has_column::<Rigidbody>()
             && !world.has_column::<BoxCollider>()
             && !world.has_column::<SphereCollider>()
         {
-            return Vec::new();
+            return StepEvents::default();
         }
         let bodies: Vec<Handle<WorldObject>> = world
             .objects()
@@ -313,6 +350,7 @@ impl PhysicsWorld {
 
         // Resolve each dynamic body against static colliders (and kinematic bodies).
         let snapshot = colliders(world);
+        let mut contacts: Vec<(Handle<WorldObject>, Handle<WorldObject>)> = Vec::new();
         for handle in &bodies {
             if collider_shape(world, *handle).is_none() {
                 continue;
@@ -339,6 +377,14 @@ impl PhysicsWorld {
                     let Some(overlap) = current_a.overlap(&other.aabb) else {
                         continue;
                     };
+                    let pair = if handle.bits() <= other.object.bits() {
+                        (*handle, other.object)
+                    } else {
+                        (other.object, *handle)
+                    };
+                    if !contacts.contains(&pair) {
+                        contacts.push(pair);
+                    }
                     let axis = if overlap.x <= overlap.y && overlap.x <= overlap.z {
                         0
                     } else if overlap.y <= overlap.z {
@@ -388,15 +434,18 @@ impl PhysicsWorld {
         }
         let mut events = Vec::new();
         for pair in &pairs {
-            if !self.trigger_pairs.contains(pair) {
-                let trigger = trigger_of(&current, *pair);
-                if let Some((trigger, other)) = trigger {
-                    events.push(TriggerEvent {
-                        trigger,
-                        other,
-                        kind: TriggerKind::Enter,
-                    });
-                }
+            let was_overlapping = self.trigger_pairs.contains(pair);
+            let trigger = trigger_of(&current, *pair);
+            if let Some((trigger, other)) = trigger {
+                events.push(TriggerEvent {
+                    trigger,
+                    other,
+                    kind: if was_overlapping {
+                        TriggerKind::Stay
+                    } else {
+                        TriggerKind::Enter
+                    },
+                });
             }
         }
         for pair in &self.trigger_pairs {
@@ -435,7 +484,34 @@ impl PhysicsWorld {
             }
         }
         self.trigger_pairs = pairs;
-        events
+
+        let mut collisions = Vec::new();
+        for pair in &contacts {
+            let kind = if self.collision_pairs.contains(pair) {
+                CollisionKind::Stay
+            } else {
+                CollisionKind::Enter
+            };
+            collisions.push(CollisionEvent {
+                a: pair.0,
+                b: pair.1,
+                kind,
+            });
+        }
+        for pair in &self.collision_pairs {
+            if !contacts.contains(pair) {
+                collisions.push(CollisionEvent {
+                    a: pair.0,
+                    b: pair.1,
+                    kind: CollisionKind::Exit,
+                });
+            }
+        }
+        self.collision_pairs = contacts;
+        StepEvents {
+            triggers: events,
+            collisions,
+        }
     }
 }
 
@@ -739,5 +815,103 @@ mod tests {
                 "no repeat events while staying: {events:?}"
             );
         }
+    }
+    #[test]
+    fn step_events_reports_trigger_stay() {
+        let mut world = World::new();
+        let zone = world.create_object("Zone", None);
+        world.add_component(
+            zone,
+            BoxCollider {
+                size: Vec3::new(2.0, 2.0, 2.0),
+                is_trigger: true,
+            },
+        );
+        let cube = world.create_object("Cube", None);
+        world.add_component(cube, BoxCollider::default());
+        let mut physics = PhysicsWorld::new();
+        let first = physics.step_events(&mut world, physics.fixed_dt);
+        assert_eq!(first.triggers[0].kind, TriggerKind::Enter);
+        for _ in 0..3 {
+            let events = physics.step_events(&mut world, physics.fixed_dt);
+            assert!(
+                events
+                    .triggers
+                    .iter()
+                    .any(|e| e.kind == TriggerKind::Stay && e.trigger == zone && e.other == cube),
+                "{:?}",
+                events.triggers
+            );
+        }
+        // step() keeps its Enter/Exit-only contract.
+        let plain = physics.step(&mut world, physics.fixed_dt);
+        assert!(plain.is_empty());
+    }
+
+    #[test]
+    fn collisions_report_enter_stay_and_exit() {
+        let mut world = World::new();
+        let ground = world.create_object("Ground", None);
+        world.add_component(
+            ground,
+            BoxCollider {
+                size: Vec3::new(10.0, 1.0, 10.0),
+                is_trigger: false,
+            },
+        );
+        world.get_mut::<Transform>(ground).unwrap().position = Vec3::new(0.0, -0.5, 0.0);
+        let cube = world.create_object("Cube", None);
+        world.add_component(cube, BoxCollider::default());
+        world.add_component(
+            cube,
+            Rigidbody {
+                use_gravity: true,
+                velocity: Vec3::ZERO,
+                ..Rigidbody::default()
+            },
+        );
+        world.get_mut::<Transform>(cube).unwrap().position = Vec3::new(0.0, 3.0, 0.0);
+
+        let mut physics = PhysicsWorld::new();
+        let mut enters = 0;
+        let mut stays = 0;
+        let mut exits = 0;
+        for _ in 0..120 {
+            let events = physics.step_events(&mut world, physics.fixed_dt);
+            for event in &events.collisions {
+                assert!(
+                    (event.a == ground && event.b == cube)
+                        || (event.a == cube && event.b == ground),
+                    "{event:?}"
+                );
+                match event.kind {
+                    CollisionKind::Enter => enters += 1,
+                    CollisionKind::Stay => stays += 1,
+                    CollisionKind::Exit => exits += 1,
+                }
+            }
+            if enters > 0 && stays >= 2 {
+                break;
+            }
+        }
+        assert!(enters >= 1, "landing emits Enter");
+        assert!(stays >= 2, "resting contact emits Stay");
+        assert_eq!(exits, 0, "no Exit while resting");
+        let y = world.get::<Transform>(cube).unwrap().position.y;
+        assert!((y - 0.5).abs() < 0.05, "cube rests on ground: {y}");
+
+        // Teleporting away ends the contact with an Exit.
+        world.get_mut::<Transform>(cube).unwrap().position = Vec3::new(0.0, 8.0, 0.0);
+        world.get_mut::<Rigidbody>(cube).unwrap().velocity = Vec3::ZERO;
+        world.get_mut::<Rigidbody>(cube).unwrap().use_gravity = false;
+        let events = physics.step_events(&mut world, physics.fixed_dt);
+        assert!(
+            events
+                .collisions
+                .iter()
+                .any(|e| e.kind == CollisionKind::Exit),
+            "{:?}",
+            events.collisions
+        );
     }
 }
