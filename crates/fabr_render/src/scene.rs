@@ -1,4 +1,4 @@
-//! Offscreen scene target and the cube pass.
+//! Offscreen scene target and the lit mesh pass.
 
 use ash::vk;
 use fabr_math::camera::rh::{proj::vulkan, view::look_at_mat4};
@@ -18,9 +18,46 @@ struct CubeVertex {
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct CubePush {
+struct ScenePush {
     mvp: [[f32; 4]; 4],
+    color: [f32; 4],
     light: [f32; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrimitiveKind {
+    Cube,
+    Sphere,
+    Plane,
+}
+
+impl PrimitiveKind {
+    const ALL: [PrimitiveKind; 3] = [
+        PrimitiveKind::Cube,
+        PrimitiveKind::Sphere,
+        PrimitiveKind::Plane,
+    ];
+
+    fn slot(self) -> usize {
+        match self {
+            PrimitiveKind::Cube => 0,
+            PrimitiveKind::Sphere => 1,
+            PrimitiveKind::Plane => 2,
+        }
+    }
+}
+
+/// One mesh instance for the scene pass. `model` is the world matrix.
+pub struct DrawItem {
+    pub primitive: PrimitiveKind,
+    pub model: Mat4,
+    pub color: [f32; 4],
+}
+
+struct GpuMesh {
+    vertex_buffer: GpuBuffer,
+    index_buffer: GpuBuffer,
+    index_count: u32,
 }
 
 pub struct ViewportTarget {
@@ -40,9 +77,7 @@ pub struct ScenePass {
     render_pass: vk::RenderPass,
     pipeline_layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
-    vertex_buffer: GpuBuffer,
-    index_buffer: GpuBuffer,
-    index_count: u32,
+    meshes: [GpuMesh; 3],
     pub target: Option<ViewportTarget>,
     pub sampler: vk::Sampler,
 }
@@ -52,17 +87,32 @@ impl ScenePass {
         let render_pass = create_render_pass(&vk.device)?;
         let (pipeline_layout, pipeline) = create_pipeline(&vk.device, render_pass)?;
 
-        let (vertices, indices) = cube_mesh();
-        let vertex_buffer = vk.create_buffer(
-            vk::BufferUsageFlags::VERTEX_BUFFER,
-            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-            bytemuck::cast_slice(&vertices),
-        )?;
-        let index_buffer = vk.create_buffer(
-            vk::BufferUsageFlags::INDEX_BUFFER,
-            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-            bytemuck::cast_slice(&indices),
-        )?;
+        let mut meshes = Vec::with_capacity(3);
+        for kind in PrimitiveKind::ALL {
+            let (vertices, indices) = match kind {
+                PrimitiveKind::Cube => cube_mesh(),
+                PrimitiveKind::Sphere => sphere_mesh(24, 16),
+                PrimitiveKind::Plane => plane_mesh(1.0),
+            };
+            let vertex_buffer = vk.create_buffer(
+                vk::BufferUsageFlags::VERTEX_BUFFER,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+                bytemuck::cast_slice(&vertices),
+            )?;
+            let index_buffer = vk.create_buffer(
+                vk::BufferUsageFlags::INDEX_BUFFER,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+                bytemuck::cast_slice(&indices),
+            )?;
+            meshes.push(GpuMesh {
+                vertex_buffer,
+                index_buffer,
+                index_count: indices.len() as u32,
+            });
+        }
+        let Ok(meshes) = <[GpuMesh; 3]>::try_from(meshes) else {
+            return Err("primitive mesh table is incomplete".to_owned());
+        };
 
         let sampler_info = vk::SamplerCreateInfo::default()
             .mag_filter(vk::Filter::LINEAR)
@@ -77,9 +127,7 @@ impl ScenePass {
             render_pass,
             pipeline_layout,
             pipeline,
-            vertex_buffer,
-            index_buffer,
-            index_count: indices.len() as u32,
+            meshes,
             target: None,
             sampler,
         })
@@ -159,7 +207,13 @@ impl ScenePass {
         Ok(())
     }
 
-    pub fn record(&mut self, vk: &VkCore, cmd: vk::CommandBuffer, angle: f32) {
+    pub fn record(
+        &mut self,
+        vk: &VkCore,
+        cmd: vk::CommandBuffer,
+        draws: &[DrawItem],
+        light_dir: [f32; 3],
+    ) {
         let Some(target) = self.target.as_mut() else {
             return;
         };
@@ -216,15 +270,10 @@ impl ScenePass {
             .clear_values(&clear_values);
 
         let aspect = extent.width as f32 / extent.height as f32;
-        let model = Mat4::from_rotation_y(angle) * Mat4::from_rotation_x(0.35);
         let view = look_at_mat4(Vec3::new(1.9, 1.35, 2.5), Vec3::ZERO, Vec3::Y);
         let proj = vulkan::perspective(45f32.to_radians(), aspect, 0.1, 100.0);
-        let mvp = proj * view * model;
-        let light = Vec3::new(0.5, 1.0, 0.7).normalize();
-        let push = CubePush {
-            mvp: mvp.to_cols_array_2d(),
-            light: [light.x, light.y, light.z, 0.0],
-        };
+        let view_proj = proj * view;
+        let to_light = -Vec3::from_array(light_dir).normalize_or_zero();
 
         let viewport = vk::Viewport {
             x: 0.0,
@@ -246,25 +295,38 @@ impl ScenePass {
                 .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipeline);
             vk.device.cmd_set_viewport(cmd, 0, &[viewport]);
             vk.device.cmd_set_scissor(cmd, 0, &[scissor]);
-            vk.device.cmd_push_constants(
-                cmd,
-                self.pipeline_layout,
-                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-                0,
-                bytemuck::bytes_of(&push),
-            );
-            vk.device
-                .cmd_bind_vertex_buffers(cmd, 0, &[self.vertex_buffer.buffer], &[0]);
-            vk.device.cmd_bind_index_buffer(
-                cmd,
-                self.index_buffer.buffer,
-                0,
-                vk::IndexType::UINT32,
-            );
-            vk.device
-                .cmd_draw_indexed(cmd, self.index_count, 1, 0, 0, 0);
-            vk.device.cmd_end_render_pass(cmd);
         }
+
+        for draw in draws {
+            let mesh = &self.meshes[draw.primitive.slot()];
+            let mvp = view_proj * draw.model;
+            let push = ScenePush {
+                mvp: mvp.to_cols_array_2d(),
+                color: draw.color,
+                light: [to_light.x, to_light.y, to_light.z, 0.0],
+            };
+            unsafe {
+                vk.device
+                    .cmd_bind_vertex_buffers(cmd, 0, &[mesh.vertex_buffer.buffer], &[0]);
+                vk.device.cmd_bind_index_buffer(
+                    cmd,
+                    mesh.index_buffer.buffer,
+                    0,
+                    vk::IndexType::UINT32,
+                );
+                vk.device.cmd_push_constants(
+                    cmd,
+                    self.pipeline_layout,
+                    vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                    0,
+                    bytemuck::bytes_of(&push),
+                );
+                vk.device
+                    .cmd_draw_indexed(cmd, mesh.index_count, 1, 0, 0, 0);
+            }
+        }
+
+        unsafe { vk.device.cmd_end_render_pass(cmd) };
 
         // The render pass leaves the colour image in SHADER_READ_ONLY_OPTIMAL.
         target.color_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
@@ -441,7 +503,7 @@ fn create_pipeline(
     let push_range = vk::PushConstantRange::default()
         .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
         .offset(0)
-        .size(std::mem::size_of::<CubePush>() as u32);
+        .size(std::mem::size_of::<ScenePush>() as u32);
     let push_ranges = [push_range];
     let layout_info = vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&push_ranges);
     let pipeline_layout = unsafe { device.create_pipeline_layout(&layout_info, None) }
@@ -551,6 +613,58 @@ fn cube_mesh() -> (Vec<CubeVertex>, Vec<u32>) {
             vertices.push(CubeVertex { pos, normal });
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    (vertices, indices)
+}
+
+fn plane_mesh(size: f32) -> (Vec<CubeVertex>, Vec<u32>) {
+    let h = size * 0.5;
+    let n = [0.0, 1.0, 0.0];
+    let vertices = vec![
+        CubeVertex {
+            pos: [-h, 0.0, -h],
+            normal: n,
+        },
+        CubeVertex {
+            pos: [-h, 0.0, h],
+            normal: n,
+        },
+        CubeVertex {
+            pos: [h, 0.0, h],
+            normal: n,
+        },
+        CubeVertex {
+            pos: [h, 0.0, -h],
+            normal: n,
+        },
+    ];
+    (vertices, vec![0, 1, 2, 0, 2, 3])
+}
+
+fn sphere_mesh(slices: u32, stacks: u32) -> (Vec<CubeVertex>, Vec<u32>) {
+    let radius = 0.5;
+    let mut vertices = Vec::new();
+    for stack in 0..=stacks {
+        let phi = std::f32::consts::PI * (stack as f32 / stacks as f32);
+        let y = phi.cos();
+        let ring = phi.sin();
+        for slice in 0..=slices {
+            let theta = std::f32::consts::TAU * (slice as f32 / slices as f32);
+            let normal = [ring * theta.cos(), y, ring * theta.sin()];
+            vertices.push(CubeVertex {
+                pos: [normal[0] * radius, normal[1] * radius, normal[2] * radius],
+                normal,
+            });
+        }
+    }
+    let mut indices = Vec::new();
+    let stride = slices + 1;
+    for stack in 0..stacks {
+        for slice in 0..slices {
+            let a = stack * stride + slice;
+            let b = a + stride;
+            indices.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
+        }
     }
     (vertices, indices)
 }

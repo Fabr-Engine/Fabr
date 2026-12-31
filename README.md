@@ -17,19 +17,27 @@ Requires Rust 1.96 or newer and a Vulkan or DX12 capable GPU.
 
 ## Status
 
-Milestone 1: window, editor shell and a Vulkan-rendered 3D cube in the viewport.
+Milestone 2: scenes, GameObjects and components, edited live in the editor.
 
-- editor: winit + egui panels (Hierarchy, Inspector, Project, Scene viewport)
-- renderer: raw Vulkan (ash) — swapchain, offscreen viewport target, depth, lit cube pass,
-  egui painter on the same Vulkan device (no egui backend crates)
+- `fabr_scene`: scene document (`GameObject`, `Transform`, `MeshRenderer`, `Camera`,
+  `Light`), RON save/load (`scenes/*.ember`), snapshot undo/redo, hierarchical transforms
+- `fabr_world`: runtime instantiation of a scene — object handles over type-erased SoA
+  component columns, snapshot/restore
+- editor: Hierarchy (create/select/delete), Inspector (edit Transform, mesh, colour, light,
+  camera; add/remove components), Ctrl+S save, Ctrl+Z/Y undo/redo, Delete; viewport renders
+  every active `MeshRenderer` from the document with the scene's directional light
+- renderer: raw Vulkan (ash) — swapchain, offscreen viewport target with depth, lit mesh
+  pass (Cube, Sphere, Plane), egui painter on the same Vulkan device
 - headless capture: `FABR_EDITOR_SHOT=out.png FABR_EDITOR_SHOT_FRAME=30 cargo run -p fabr_editor`
-  under `xvfb-run` writes the final frame to PNG
+  under `xvfb-run` writes the final frame to PNG; `FABR_EDITOR_SCENE=path` opens a scene
 
 ## Layout
 
 - `crates/fabr_math` — vectors, quaternions, matrices (glam), camera helpers.
 - `crates/fabr_core` — generational handles, object slab.
-- `crates/fabr_render` — Vulkan layer, swapchain, scene pass, egui painter.
+- `crates/fabr_scene` — scene document, components, RON, undo.
+- `crates/fabr_world` — runtime world: component columns, snapshots.
+- `crates/fabr_render` — Vulkan layer, swapchain, lit mesh pass, egui painter.
 - `crates/fabr_editor` — editor app (winit window, egui panels, frame loop).
 
 ## Licences

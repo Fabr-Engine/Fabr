@@ -1,0 +1,141 @@
+//! Built-in components. Names and fields follow Unity's component vocabulary.
+
+use fabr_math::{Mat4, Quat, Vec3};
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Transform {
+    pub position: Vec3,
+    pub rotation: Quat,
+    pub scale: Vec3,
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self {
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        }
+    }
+}
+
+impl Transform {
+    pub fn local_matrix(&self) -> Mat4 {
+        Mat4::from_scale_rotation_translation(self.scale, self.rotation, self.position)
+    }
+
+    /// Unity: Transform.forward (local +Z).
+    pub fn forward(&self) -> Vec3 {
+        self.rotation * Vec3::Z
+    }
+
+    pub fn right(&self) -> Vec3 {
+        self.rotation * Vec3::X
+    }
+
+    pub fn up(&self) -> Vec3 {
+        self.rotation * Vec3::Y
+    }
+
+    /// Unity inspector rotation: degrees, Z then X then Y.
+    pub fn euler_degrees(&self) -> Vec3 {
+        let (y, x, z) = self.rotation.to_euler(fabr_math::EulerRot::YXZ);
+        Vec3::new(x.to_degrees(), y.to_degrees(), z.to_degrees())
+    }
+
+    pub fn set_euler_degrees(&mut self, euler: Vec3) {
+        self.rotation = Quat::from_euler(
+            fabr_math::EulerRot::YXZ,
+            euler.y.to_radians(),
+            euler.x.to_radians(),
+            euler.z.to_radians(),
+        );
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MeshKind {
+    Cube,
+    Sphere,
+    Plane,
+}
+
+impl MeshKind {
+    pub const ALL: [MeshKind; 3] = [MeshKind::Cube, MeshKind::Sphere, MeshKind::Plane];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MeshKind::Cube => "Cube",
+            MeshKind::Sphere => "Sphere",
+            MeshKind::Plane => "Plane",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MeshRenderer {
+    pub mesh: MeshKind,
+    pub color: [f32; 4],
+}
+
+impl Default for MeshRenderer {
+    fn default() -> Self {
+        Self {
+            mesh: MeshKind::Cube,
+            color: [0.85, 0.85, 0.88, 1.0],
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Camera {
+    /// Vertical field of view in degrees, like Unity's Camera.fieldOfView.
+    pub field_of_view: f32,
+    pub near_clip: f32,
+    pub far_clip: f32,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            field_of_view: 60.0,
+            near_clip: 0.3,
+            far_clip: 1000.0,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LightKind {
+    Directional,
+    Point,
+}
+
+impl LightKind {
+    pub const ALL: [LightKind; 2] = [LightKind::Directional, LightKind::Point];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LightKind::Directional => "Directional",
+            LightKind::Point => "Point",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Light {
+    pub kind: LightKind,
+    pub color: [f32; 3],
+    pub intensity: f32,
+}
+
+impl Default for Light {
+    fn default() -> Self {
+        Self {
+            kind: LightKind::Directional,
+            color: [1.0, 0.97, 0.92],
+            intensity: 1.0,
+        }
+    }
+}

@@ -44,6 +44,7 @@ impl<T> Handle<T> {
     }
 }
 
+#[derive(Clone)]
 struct Slot<T> {
     value: Option<T>,
     generation: u32,
@@ -51,6 +52,7 @@ struct Slot<T> {
 
 /// Dense-indexed object store with generational handles. Removing an object bumps the slot
 /// generation, so stale handles fail lookup instead of aliasing a reused slot.
+#[derive(Clone)]
 pub struct Slab<T> {
     slots: Vec<Slot<T>>,
     free: Vec<u32>,

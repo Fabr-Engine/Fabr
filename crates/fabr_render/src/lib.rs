@@ -24,7 +24,8 @@ pub struct FrameRequest<'a> {
     pub textures_delta: &'a egui::TexturesDelta,
     pub pixels_per_point: f32,
     pub viewport_pixels: Option<(u32, u32)>,
-    pub cube_angle: f32,
+    pub draws: &'a [scene::DrawItem],
+    pub light_dir: [f32; 3],
     pub capture: bool,
 }
 
@@ -199,7 +200,8 @@ impl Renderer {
         }
 
         if req.viewport_pixels.is_some() {
-            self.scene.record(&self.vk, self.cmd, req.cube_angle);
+            self.scene
+                .record(&self.vk, self.cmd, req.draws, req.light_dir);
         }
 
         self.ui.record(
